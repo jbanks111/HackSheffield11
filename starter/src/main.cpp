@@ -42,9 +42,14 @@ float Length(Vector2 value) {
     return std::sqrt(value.x * value.x + value.y * value.y);
 }
 
+// Who fired a bullet. Enemies will get their own owner when they start shooting back.
+constexpr uint8_t ownerHostPlayer = 0;  // the player on the USB host phone (or single player)
+constexpr uint8_t ownerGuestPlayer = 1; // the player on the other phone
+
 struct Bullet {
     Vector2 position;
     Vector2 direction;
+    uint8_t owner = ownerHostPlayer;
 };
 
 struct Enemy {
@@ -88,38 +93,187 @@ struct AppContext {
     std::vector<uint8_t> receiveBuffer;
 };
 
-// ---- USB messages ----
-// One message type for now: 'P' + my x, y, aimX, aimY (4 floats) = 17 bytes.
-constexpr uint8_t playerMessageType = 'P';
-constexpr size_t playerMessageSize = 1 + 4 * sizeof(float);
-
-void SendMyPlayer(const AppContext* app) {
-    uint8_t message[playerMessageSize];
-    const float values[4] = {app->player.x, app->player.y, app->aimDirection.x, app->aimDirection.y};
-    message[0] = playerMessageType;
-    std::memcpy(message + 1, values, sizeof(values));
-    usb::send(message, sizeof(message));
+// Am I the phone that runs the game (enemies, bullets, hits)?
+// True for the USB host, and when playing alone.
+bool IsInCharge() {
+    return !usb::isConnected() || usb::isHost();
 }
 
-void ReceiveRemotePlayer(AppContext* app) {
+uint8_t MyOwnerId() {
+    return IsInCharge() ? ownerHostPlayer : ownerGuestPlayer;
+}
+
+void FireBullet(AppContext* app, Vector2 shooter, Vector2 aim, uint8_t owner) {
+    const Vector2 direction = Normalized(aim);
+    app->bullets.push_back({
+        {shooter.x + direction.x * (playerSize * 0.5f + 8.0f),
+         shooter.y + direction.y * (playerSize * 0.5f + 8.0f)},
+        direction,
+        owner
+    });
+}
+
+// ============================================================================
+// USB messages
+//
+// Every message is: [type: 1 byte][payload length: 2 bytes][payload]
+//
+//   Player   (both ways)     my x, y, aimX, aimY
+//   Fire     (guest -> host) "I pressed shoot": x, y, aimX, aimY
+//   Snapshot (host -> guest) every enemy and bullet, so the guest draws exactly what the host has
+//
+// The host is in charge: only it moves enemies and bullets and decides hits.
+// That way both screens always agree (important later for enemy bullets and lives).
+// ============================================================================
+enum MessageType : uint8_t {
+    messagePlayer = 1,
+    messageFire = 2,
+    messageSnapshot = 3,
+};
+
+constexpr size_t maxSnapshotBullets = 500;
+constexpr size_t maxSnapshotEnemies = 200;
+
+// Packs numbers into bytes.
+struct MessageWriter {
+    std::vector<uint8_t> bytes;
+    void U8(uint8_t value) { bytes.push_back(value); }
+    void U16(uint16_t value) { U8(value & 0xFF); U8(value >> 8); }
+    void F32(float value) {
+        uint8_t raw[4];
+        std::memcpy(raw, &value, 4);
+        bytes.insert(bytes.end(), raw, raw + 4);
+    }
+    void Vec(Vector2 value) { F32(value.x); F32(value.y); }
+};
+
+// Unpacks numbers from bytes. If the message is too short, ok becomes false.
+struct MessageReader {
+    const uint8_t* data;
+    size_t remaining;
+    bool ok = true;
+    uint8_t U8() {
+        if (remaining < 1) { ok = false; return 0; }
+        --remaining;
+        return *data++;
+    }
+    uint16_t U16() {
+        const uint16_t low = U8();
+        const uint16_t high = U8();
+        return static_cast<uint16_t>(low | (high << 8));
+    }
+    float F32() {
+        if (remaining < 4) { ok = false; return 0.0f; }
+        float value;
+        std::memcpy(&value, data, 4);
+        data += 4;
+        remaining -= 4;
+        return value;
+    }
+    Vector2 Vec() {
+        const float x = F32();
+        const float y = F32();
+        return {x, y};
+    }
+};
+
+void SendMessage(MessageType type, const MessageWriter& payload) {
+    std::vector<uint8_t> message;
+    message.reserve(3 + payload.bytes.size());
+    message.push_back(type);
+    message.push_back(static_cast<uint8_t>(payload.bytes.size() & 0xFF));
+    message.push_back(static_cast<uint8_t>(payload.bytes.size() >> 8));
+    message.insert(message.end(), payload.bytes.begin(), payload.bytes.end());
+    usb::send(message.data(), message.size());
+}
+
+void SendMyPlayer(const AppContext* app) {
+    MessageWriter w;
+    w.Vec(app->player);
+    w.Vec(app->aimDirection);
+    SendMessage(messagePlayer, w);
+}
+
+void SendFire(const AppContext* app) {
+    MessageWriter w;
+    w.Vec(app->player);
+    w.Vec(app->aimDirection);
+    SendMessage(messageFire, w);
+}
+
+void SendSnapshot(const AppContext* app) {
+    MessageWriter w;
+    const size_t enemyCount = std::min(app->enemies.size(), maxSnapshotEnemies);
+    w.U16(static_cast<uint16_t>(enemyCount));
+    for (size_t i = 0; i < enemyCount; ++i) {
+        w.Vec(app->enemies[i].position);
+        w.Vec(app->enemies[i].direction);
+    }
+    const size_t bulletCount = std::min(app->bullets.size(), maxSnapshotBullets);
+    w.U16(static_cast<uint16_t>(bulletCount));
+    for (size_t i = 0; i < bulletCount; ++i) {
+        w.Vec(app->bullets[i].position);
+        w.Vec(app->bullets[i].direction);
+        w.U8(app->bullets[i].owner);
+    }
+    SendMessage(messageSnapshot, w);
+}
+
+void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
+    if (type == messagePlayer) {
+        const Vector2 position = r.Vec();
+        const Vector2 aim = r.Vec();
+        if (r.ok) {
+            app->remotePlayer = position;
+            app->remoteAim = aim;
+            app->lastRemoteTime = SDL_GetTicks();
+        }
+    } else if (type == messageFire && IsInCharge()) {
+        // The guest pressed shoot: the host creates the bullet.
+        const Vector2 position = r.Vec();
+        const Vector2 aim = r.Vec();
+        if (r.ok) {
+            FireBullet(app, position, aim, ownerGuestPlayer);
+        }
+    } else if (type == messageSnapshot && !IsInCharge()) {
+        // The host's view of the world replaces ours.
+        std::vector<Enemy> enemies(r.U16());
+        for (Enemy& enemy : enemies) {
+            enemy.position = r.Vec();
+            enemy.direction = r.Vec();
+        }
+        std::vector<Bullet> bullets(r.U16());
+        for (Bullet& bullet : bullets) {
+            bullet.position = r.Vec();
+            bullet.direction = r.Vec();
+            bullet.owner = r.U8();
+        }
+        if (r.ok) {
+            app->enemies = std::move(enemies);
+            app->bullets = std::move(bullets);
+        }
+    }
+    // Unknown message types are skipped, so newer builds can add messages safely.
+}
+
+void ProcessIncomingMessages(AppContext* app) {
     std::vector<uint8_t> incoming = usb::takeIncoming();
-    app->receiveBuffer.insert(app->receiveBuffer.end(), incoming.begin(), incoming.end());
+    std::vector<uint8_t>& buffer = app->receiveBuffer;
+    buffer.insert(buffer.end(), incoming.begin(), incoming.end());
 
     // USB can split or merge messages, so collect bytes and pull out whole messages.
     size_t offset = 0;
-    while (app->receiveBuffer.size() - offset >= playerMessageSize) {
-        if (app->receiveBuffer[offset] != playerMessageType) {
-            ++offset; // not the start of a message: skip a byte to resync
-            continue;
+    while (buffer.size() - offset >= 3) {
+        const uint8_t type = buffer[offset];
+        const size_t length = buffer[offset + 1] | (buffer[offset + 2] << 8);
+        if (buffer.size() - offset - 3 < length) {
+            break; // rest of this message hasn't arrived yet
         }
-        float values[4];
-        std::memcpy(values, app->receiveBuffer.data() + offset + 1, sizeof(values));
-        app->remotePlayer = {values[0], values[1]};
-        app->remoteAim = {values[2], values[3]};
-        app->lastRemoteTime = SDL_GetTicks();
-        offset += playerMessageSize;
+        MessageReader reader{buffer.data() + offset + 3, length};
+        HandleMessage(app, type, reader);
+        offset += 3 + length;
     }
-    app->receiveBuffer.erase(app->receiveBuffer.begin(), app->receiveBuffer.begin() + offset);
+    buffer.erase(buffer.begin(), buffer.begin() + offset);
 }
 
 // Full path to a file we ship with the game (music, images...).
@@ -207,15 +361,6 @@ void DrawCircle(SDL_Renderer* renderer, Vector2 center, float radius) {
 void DrawFilledRect(SDL_Renderer* renderer, float x, float y, float width, float height) {
     const SDL_FRect rect{x, y, width, height};
     SDL_RenderFillRect(renderer, &rect);
-}
-
-void FireBullet(AppContext* app) {
-    const Vector2 direction = Normalized(app->aimDirection);
-    app->bullets.push_back({
-        {app->player.x + direction.x * (playerSize * 0.5f + 8.0f),
-         app->player.y + direction.y * (playerSize * 0.5f + 8.0f)},
-        direction
-    });
 }
 
 float RandomFloat(AppContext* app, float minimum, float maximum) {
@@ -404,67 +549,8 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
     return SDL_APP_CONTINUE;
 }
 
-SDL_AppResult SDL_AppIterate(void* appstate) {
-    auto* app = static_cast<AppContext*>(appstate);
-    const Uint64 now = SDL_GetTicks();
-    const float deltaTime = std::min(static_cast<float>(now - app->previousFrameTime) / 1000.0f, 0.05f);
-    app->previousFrameTime = now;
-
-    Vector2 movement = app->stickInput;
-    const bool* keys = SDL_GetKeyboardState(nullptr);
-    movement.x += static_cast<float>(keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT])
-                - static_cast<float>(keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT]);
-    movement.y += static_cast<float>(keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN])
-                - static_cast<float>(keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP]);
-
-    if (app->gamepad) {
-        constexpr float deadZone = 7849.0f;
-        const float x = static_cast<float>(SDL_GetGamepadAxis(app->gamepad, SDL_GAMEPAD_AXIS_LEFTX));
-        const float y = static_cast<float>(SDL_GetGamepadAxis(app->gamepad, SDL_GAMEPAD_AXIS_LEFTY));
-        if (std::abs(x) > deadZone || std::abs(y) > deadZone) {
-            movement.x += x / 32767.0f;
-            movement.y += y / 32767.0f;
-        }
-        const bool shootDown = SDL_GetGamepadButton(app->gamepad, SDL_GAMEPAD_BUTTON_SOUTH);
-        if (shootDown && !app->gamepadShootWasDown) {
-            app->shootRequested = true;
-        }
-        app->gamepadShootWasDown = shootDown;
-    }
-
-    const bool keyboardShoot = keys[SDL_SCANCODE_SPACE];
-    const bool gamepadShoot = app->gamepad && SDL_GetGamepadButton(app->gamepad, SDL_GAMEPAD_BUTTON_SOUTH);
-    const bool shouldShoot = app->shootHeld || keyboardShoot || gamepadShoot;
-    if (shouldShoot) {
-        app->fireTimer -= deltaTime;
-        if (app->fireTimer <= 0.0f) {
-            app->shootRequested = true;
-            app->fireTimer = fireInterval;
-        }
-    } else {
-        app->fireTimer = 0.0f;
-    }
-
-    const float movementLength = Length(movement);
-    if (movementLength > 0.12f) {
-        const Vector2 direction = Normalized(movement);
-        app->player.x += direction.x * playerSpeed * deltaTime;
-        app->player.y += direction.y * playerSpeed * deltaTime;
-        app->aimDirection = direction;
-    }
-
-    app->player.x = std::clamp(app->player.x, playerSize * 0.5f, screenWidth - playerSize * 0.5f);
-    app->player.y = std::clamp(app->player.y, playerSize * 0.5f, screenHeight - playerSize * 0.5f);
-
-    if (app->shootRequested) {
-        FireBullet(app);
-        app->shootRequested = false;
-    }
-
-    // Swap player positions with the other phone.
-    SendMyPlayer(app);
-    ReceiveRemotePlayer(app);
-
+// Move enemies and bullets and work out hits. Only the phone in charge calls this.
+void UpdateWorld(AppContext* app, float deltaTime) {
     app->enemySpawnTimer -= deltaTime;
     if (app->enemySpawnTimer <= 0.0f && app->enemies.size() < 8) {
         SpawnEnemy(app);
@@ -519,13 +605,92 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         return bullet.position.x < -12.0f || bullet.position.x > screenWidth + 12.0f
             || bullet.position.y < -12.0f || bullet.position.y > screenHeight + 12.0f;
     });
+}
+
+SDL_AppResult SDL_AppIterate(void* appstate) {
+    auto* app = static_cast<AppContext*>(appstate);
+    const Uint64 now = SDL_GetTicks();
+    const float deltaTime = std::min(static_cast<float>(now - app->previousFrameTime) / 1000.0f, 0.05f);
+    app->previousFrameTime = now;
+
+    Vector2 movement = app->stickInput;
+    const bool* keys = SDL_GetKeyboardState(nullptr);
+    movement.x += static_cast<float>(keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT])
+                - static_cast<float>(keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT]);
+    movement.y += static_cast<float>(keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN])
+                - static_cast<float>(keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP]);
+
+    if (app->gamepad) {
+        constexpr float deadZone = 7849.0f;
+        const float x = static_cast<float>(SDL_GetGamepadAxis(app->gamepad, SDL_GAMEPAD_AXIS_LEFTX));
+        const float y = static_cast<float>(SDL_GetGamepadAxis(app->gamepad, SDL_GAMEPAD_AXIS_LEFTY));
+        if (std::abs(x) > deadZone || std::abs(y) > deadZone) {
+            movement.x += x / 32767.0f;
+            movement.y += y / 32767.0f;
+        }
+        const bool shootDown = SDL_GetGamepadButton(app->gamepad, SDL_GAMEPAD_BUTTON_SOUTH);
+        if (shootDown && !app->gamepadShootWasDown) {
+            app->shootRequested = true;
+        }
+        app->gamepadShootWasDown = shootDown;
+    }
+
+    const bool keyboardShoot = keys[SDL_SCANCODE_SPACE];
+    const bool gamepadShoot = app->gamepad && SDL_GetGamepadButton(app->gamepad, SDL_GAMEPAD_BUTTON_SOUTH);
+    const bool shouldShoot = app->shootHeld || keyboardShoot || gamepadShoot;
+    if (shouldShoot) {
+        app->fireTimer -= deltaTime;
+        if (app->fireTimer <= 0.0f) {
+            app->shootRequested = true;
+            app->fireTimer = fireInterval;
+        }
+    } else {
+        app->fireTimer = 0.0f;
+    }
+
+    const float movementLength = Length(movement);
+    if (movementLength > 0.12f) {
+        const Vector2 direction = Normalized(movement);
+        app->player.x += direction.x * playerSpeed * deltaTime;
+        app->player.y += direction.y * playerSpeed * deltaTime;
+        app->aimDirection = direction;
+    }
+
+    app->player.x = std::clamp(app->player.x, playerSize * 0.5f, screenWidth - playerSize * 0.5f);
+    app->player.y = std::clamp(app->player.y, playerSize * 0.5f, screenHeight - playerSize * 0.5f);
+
+    if (app->shootRequested) {
+        if (IsInCharge()) {
+            FireBullet(app, app->player, app->aimDirection, MyOwnerId());
+        } else {
+            SendFire(app); // the host creates our bullet and it comes back in the next snapshot
+        }
+        app->shootRequested = false;
+    }
+
+    // Swap player positions with the other phone, and read whatever it sent us.
+    SendMyPlayer(app);
+    ProcessIncomingMessages(app);
+
+    // From here down to the drawing, only the phone in charge updates the world.
+    // The guest just draws the latest snapshot from the host.
+    if (IsInCharge()) {
+        UpdateWorld(app, deltaTime);
+        if (usb::isConnected()) {
+            SendSnapshot(app);
+        }
+    }
 
     SDL_SetRenderDrawColor(app->renderer, 20, 24, 35, SDL_ALPHA_OPAQUE);
     SDL_RenderClear(app->renderer);
 
-    // Draw bullets as small bright squares.
-    SDL_SetRenderDrawColor(app->renderer, 255, 220, 90, SDL_ALPHA_OPAQUE);
+    // Draw bullets as small bright squares: mine yellow, the other player's green.
     for (const Bullet& bullet : app->bullets) {
+        if (bullet.owner == MyOwnerId()) {
+            SDL_SetRenderDrawColor(app->renderer, 255, 220, 90, SDL_ALPHA_OPAQUE);
+        } else {
+            SDL_SetRenderDrawColor(app->renderer, 150, 240, 160, SDL_ALPHA_OPAQUE);
+        }
         DrawFilledRect(app->renderer, bullet.position.x - 4.0f, bullet.position.y - 4.0f, 8.0f, 8.0f);
     }
 
