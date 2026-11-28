@@ -24,6 +24,8 @@ constexpr int screenHeight = 640;
 constexpr float playerSize = 28.0f;
 constexpr float playerSpeed = 260.0f;
 constexpr float bulletSpeed = 460.0f;
+constexpr int shotgunPelletCount = 5;
+constexpr float shotgunSpreadRadians = 0.62f;
 constexpr float stickRadius = 62.0f;
 constexpr float stickDeadZone = 8.0f;
 constexpr float enemyRadius = 16.0f;
@@ -153,6 +155,8 @@ struct AppContext {
     std::array<std::array<SDL_Texture*, 4>, 4> playerFrames{};
     std::array<std::array<SDL_Texture*, 4>, 4> player2Frames{};
     std::array<std::array<SDL_Texture*, 4>, 4> enemyFrames{};
+    SDL_Texture* rifleTexture = nullptr;
+    SDL_Texture* shotgunTexture = nullptr;
     Facing facing = Facing::Down;
     size_t animationFrame = 0;
     float animationTimer = 0.0f;
@@ -220,6 +224,27 @@ void FireBullet(AppContext* app, Vector2 shooter, Vector2 aim, uint8_t owner) {
         direction,
         owner
     });
+}
+
+void FirePlayerWeapon(AppContext* app, Vector2 shooter, Vector2 aim, uint8_t owner) {
+    const Vector2 direction = Normalized(aim);
+    if (owner != ownerGuestPlayer) {
+        FireBullet(app, shooter, direction, owner);
+        return;
+    }
+
+    // One ammo round represents the entire five-pellet shotgun trigger pull.
+    constexpr float halfSpread = shotgunSpreadRadians * 0.5f;
+    for (int pellet = 0; pellet < shotgunPelletCount; ++pellet) {
+        const float fraction = static_cast<float>(pellet) / (shotgunPelletCount - 1);
+        const float angle = -halfSpread + fraction * shotgunSpreadRadians;
+        const float cosine = std::cos(angle);
+        const float sine = std::sin(angle);
+        FireBullet(app, shooter,
+                   {direction.x * cosine - direction.y * sine,
+                    direction.x * sine + direction.y * cosine},
+                   owner);
+    }
 }
 
 bool ConsumeAmmo(AppContext* app, uint8_t owner) {
@@ -433,7 +458,7 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
         const Vector2 position = r.Vec();
         const Vector2 aim = r.Vec();
         if (r.ok && ConsumeAmmo(app, ownerGuestPlayer)) {
-            FireBullet(app, position, aim, ownerGuestPlayer);
+            FirePlayerWeapon(app, position, aim, ownerGuestPlayer);
         }
     } else if (type == messageSnapshot && !IsInCharge()) {
         // The host's view of the world replaces ours.
@@ -545,6 +570,13 @@ std::string AssetPath(const char* fileName) {
     const char* base = SDL_GetBasePath();
     return std::string(base ? base : "") + fileName;
 #endif
+}
+
+SDL_Texture* LoadWeaponTexture(SDL_Renderer* renderer, const char* fileName) {
+    const std::string path = AssetPath(fileName);
+    SDL_Texture* texture = IMG_LoadTexture(renderer, path.c_str());
+    if (!texture) SDL_Log("Could not load weapon sprite %s: %s", path.c_str(), SDL_GetError());
+    return texture;
 }
 
 // Start the background music, looping forever. If anything fails, the game just runs silently.
@@ -948,6 +980,8 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
     SDL_SetRenderLogicalPresentation(app->renderer, screenWidth, screenHeight,
                                      SDL_LOGICAL_PRESENTATION_LETTERBOX);
     SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND); // allows see-through health bars etc.
+    app->rifleTexture = LoadWeaponTexture(app->renderer, "weapons/rifle.png");
+    app->shotgunTexture = LoadWeaponTexture(app->renderer, "weapons/shotgun.png");
 
     // The first scene: Kaniksu National Forest
     LoadSceneArt(app, "kaniksu");
@@ -1259,6 +1293,23 @@ void DrawTextureCentered(SDL_Renderer* renderer, SDL_Texture* texture, Vector2 c
     SDL_RenderTexture(renderer, texture, nullptr, &rect);
 }
 
+void DrawWeapon(SDL_Renderer* renderer, SDL_Texture* texture, Vector2 player, Vector2 aim) {
+    if (!texture) return;
+    const Vector2 direction = Normalized(aim);
+    if (Length(direction) <= 0.0001f) return;
+
+    float sourceWidth = 0.0f, sourceHeight = 0.0f;
+    SDL_GetTextureSize(texture, &sourceWidth, &sourceHeight);
+    constexpr float weaponWidth = 58.0f;
+    const float weaponHeight = weaponWidth * sourceHeight / std::max(sourceWidth, 1.0f);
+    const Vector2 center{player.x + direction.x * 12.0f, player.y + direction.y * 12.0f};
+    const SDL_FRect destination{center.x - weaponWidth * 0.5f, center.y - weaponHeight * 0.5f,
+                                weaponWidth, weaponHeight};
+    const SDL_FPoint rotationCenter{weaponWidth * 0.5f, weaponHeight * 0.5f};
+    const double angle = std::atan2(direction.y, direction.x) * 180.0 / 3.14159265358979323846;
+    SDL_RenderTextureRotated(renderer, texture, nullptr, &destination, angle, &rotationCenter, SDL_FLIP_NONE);
+}
+
 void DrawHealthBar(SDL_Renderer* renderer, Vector2 center, float width, float fraction, Uint8 r, Uint8 g, Uint8 b) {
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 160);
     DrawFilledRect(renderer, center.x - width * 0.5f - 1.0f, center.y - 1.0f, width + 2.0f, 6.0f);
@@ -1396,6 +1447,10 @@ void DrawWorld(AppContext* app) {
                            app->player.y - playerSize * 0.5f, playerSize, playerSize);
         }
     }
+    if (me.IsAlive() && BlinkVisible(me)) {
+        DrawWeapon(renderer, MyOwnerId() == ownerGuestPlayer ? app->shotgunTexture : app->rifleTexture,
+                   app->player, app->aimDirection);
+    }
 
     // The other phone's player (their own sprite set; green square if sprites are missing)
     const uint8_t partnerId = MyOwnerId() == ownerHostPlayer ? ownerGuestPlayer : ownerHostPlayer;
@@ -1424,6 +1479,10 @@ void DrawWorld(AppContext* app) {
                 DrawFilledRect(renderer, app->remotePlayer.x - playerSize * 0.5f,
                                app->remotePlayer.y - playerSize * 0.5f, playerSize, playerSize);
             }
+        }
+        if (partner.IsAlive() && BlinkVisible(partner)) {
+            DrawWeapon(renderer, partnerId == ownerGuestPlayer ? app->shotgunTexture : app->rifleTexture,
+                       app->remotePlayer, app->remoteAim);
         }
     }
     
@@ -1505,7 +1564,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             // no shooting while knocked out
         } else if (ConsumeAmmo(app, MyOwnerId())) {
             if (IsInCharge()) {
-                FireBullet(app, app->player, app->aimDirection, MyOwnerId());
+                FirePlayerWeapon(app, app->player, app->aimDirection, MyOwnerId());
             } else {
                 SendFire(app); // the host creates our bullet and it comes back in the next snapshot
             }
@@ -1601,6 +1660,8 @@ void SDL_AppQuit(void* appstate, SDL_AppResult) {
         DestroySpriteFrames(app->playerFrames);
         DestroySpriteFrames(app->player2Frames);
         DestroySpriteFrames(app->enemyFrames);
+        if (app->rifleTexture) SDL_DestroyTexture(app->rifleTexture);
+        if (app->shotgunTexture) SDL_DestroyTexture(app->shotgunTexture);
         SDL_DestroyRenderer(app->renderer);
         SDL_DestroyWindow(app->window);
         delete app;
