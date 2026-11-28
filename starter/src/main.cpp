@@ -137,7 +137,46 @@ struct SceneArt {
     std::array<SDL_Texture*, static_cast<size_t>(ObstacleType::Count)> obstacles{};
     SDL_Texture* stump = nullptr;
     SDL_Texture* rubble = nullptr;
+    SDL_Texture* cabinFloor = nullptr; // scenes/cabin/ (stage 3)
+    SDL_Texture* cabinWall = nullptr;
 };
+
+// ---- Cabin walls (stage 3). Walls block walking and bullets; windows block walking but let bullets through.
+struct Wall {
+    SDL_FRect rect;
+    bool window = false;
+};
+
+// ---- Game flow: title screen -> stage 1 -> run -> stage 2 -> run -> stage 3 -> victory
+enum class GamePhase : uint8_t { Title, Playing, Transition, Victory };
+
+constexpr float waveDelay = 1.5f;         // breather between waves
+constexpr float transitionTime = 3.0f;    // players run off to the right and the screen fades...
+constexpr float transitionRunTime = 2.0f; // ...running for this long, fading for the rest
+constexpr float fadeInTime = 0.6f;        // new stage fades in
+
+struct StageInfo {
+    const char* title;
+    int totalEnemies;
+    int waveSize;
+    bool cabin;          // stage 3: the cabin takes up the right third of the map
+    float introTime;     // banner + players running in from the left, before the first wave
+    Vector2 hostStart;   // where each player runs to at the start of the stage
+    Vector2 guestStart;
+};
+
+constexpr std::array<StageInfo, 3> stageInfo{{
+    {"STAGE 1 - THE FOREST", 12, 3, false, 2.0f, {110.0f, 290.0f}, {110.0f, 350.0f}},
+    {"STAGE 2 - DEEPER IN", 20, 5, false, 2.0f, {110.0f, 290.0f}, {110.0f, 350.0f}},
+    {"STAGE 3 - THE CABIN", 24, 6, true, 3.0f, {790.0f, 300.0f}, {790.0f, 345.0f}},
+}};
+constexpr float entryX = -30.0f;            // players enter each stage from just off the left edge
+constexpr float entryRunSpeed = 340.0f;     // how fast they run in
+constexpr int stageCount = static_cast<int>(stageInfo.size());
+
+// Title screen buttons (in 960x640 game coordinates)
+constexpr SDL_FRect startButton{360.0f, 470.0f, 240.0f, 64.0f};
+constexpr SDL_FRect swapSkinsButton{380.0f, 395.0f, 200.0f, 44.0f};
 
 struct AppContext {
     SDL_Window* window = nullptr;
@@ -183,6 +222,16 @@ struct AppContext {
     Uint64 lastRemoteTime = 0;
     std::vector<uint8_t> receiveBuffer;
 
+    // Game flow (decided by the phone in charge, copied to the guest in every snapshot)
+    GamePhase phase = GamePhase::Title;
+    int stage = 0;                    // 0, 1, 2
+    float phaseTimer = 0.0f;          // seconds since the current phase started
+    int enemiesSpawned = 0;           // this stage
+    int enemiesLeft = 0;              // for the HUD (guest gets it from the host)
+    float waveTimer = 0.0f;
+    uint8_t hostSkin = 0;             // 0 = host uses "player" sprites, 1 = host uses "player2"
+    std::vector<Wall> walls;          // cabin walls (stage 3 only)
+
     // USB link diagnostics (shown under the status line)
     bool wasConnected = false;
     int otherProtocol = -1;          // protocol version the other phone reported (-1 = not heard yet)
@@ -220,7 +269,8 @@ void FireBullet(AppContext* app, Vector2 shooter, Vector2 aim, uint8_t owner) {
 //
 //   Player   (both ways)     my x, y, aimX, aimY, facing, walk frame
 //   Fire     (guest -> host) "I pressed shoot": x, y, aimX, aimY
-//   Snapshot (host -> guest) every enemy and bullet, so the guest draws exactly what the host has
+//   Snapshot (host -> guest) game phase/stage/skins, then every enemy and bullet, so the guest
+//                            draws exactly what the host has (sent on the title screen too)
 //
 // The host is in charge: only it moves enemies and bullets and decides hits.
 // That way both screens always agree (important later for enemy bullets and lives).
@@ -233,7 +283,7 @@ enum MessageType : uint8_t {
 };
 
 // Bump this whenever any message layout changes, so mismatched builds are spotted on screen.
-constexpr uint8_t protocolVersion = 3;
+constexpr uint8_t protocolVersion = 4;
 constexpr uint8_t messageMarker = 0xA5;
 constexpr size_t maxMessageLength = 32768;
 
@@ -318,6 +368,12 @@ void SendFire(const AppContext* app) {
 
 void SendSnapshot(const AppContext* app) {
     MessageWriter w;
+    // Game flow
+    w.U8(static_cast<uint8_t>(app->phase));
+    w.U8(static_cast<uint8_t>(app->stage));
+    w.U8(app->hostSkin);
+    w.F32(app->phaseTimer);
+    w.U16(static_cast<uint16_t>(std::max(app->enemiesLeft, 0)));
     // Both players' health
     for (const PlayerStatus& status : app->players) {
         w.U8(static_cast<uint8_t>(std::max(status.hp, 0)));
@@ -351,6 +407,8 @@ void SendSnapshot(const AppContext* app) {
     SendMessage(messageSnapshot, w);
 }
 
+void SetupStage(AppContext* app, int stage); // defined further down, with the levels
+
 void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
     if (type == messagePlayer) {
         const Vector2 position = r.Vec();
@@ -379,6 +437,11 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
         }
     } else if (type == messageSnapshot && !IsInCharge()) {
         // The host's view of the world replaces ours.
+        const uint8_t phase = r.U8();
+        const uint8_t stage = r.U8();
+        const uint8_t hostSkin = r.U8();
+        const float phaseTimer = r.F32();
+        const uint16_t enemiesLeft = r.U16();
         std::array<PlayerStatus, 2> players{};
         for (PlayerStatus& status : players) {
             status.hp = r.U8();
@@ -407,7 +470,19 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
             bullet.direction = r.Vec();
             bullet.owner = r.U8();
         }
-        if (r.ok) {
+        if (r.ok && phase <= static_cast<uint8_t>(GamePhase::Victory) && stage < stageCount) {
+            const GamePhase newPhase = static_cast<GamePhase>(phase);
+            // Host started the game or moved to the next stage: set up that stage here too
+            // (puts our player at the start, builds the cabin walls, clears old bullets).
+            const bool gameStarted = newPhase == GamePhase::Playing
+                && (app->phase == GamePhase::Title || app->phase == GamePhase::Victory);
+            if (gameStarted || stage != app->stage) {
+                SetupStage(app, stage);
+            }
+            app->phase = newPhase;
+            app->phaseTimer = phaseTimer;
+            app->hostSkin = hostSkin & 1;
+            app->enemiesLeft = enemiesLeft;
             app->players = players;
             app->obstacles = std::move(obstacles);
             app->enemies = std::move(enemies);
@@ -677,6 +752,8 @@ void FreeSceneArt(SceneArt& art) {
     for (SDL_Texture*& texture : art.obstacles) destroy(texture);
     destroy(art.stump);
     destroy(art.rubble);
+    destroy(art.cabinFloor);
+    destroy(art.cabinWall);
 }
 
 void LoadSceneArt(AppContext* app, const std::string& sceneFolder) {
@@ -688,6 +765,8 @@ void LoadSceneArt(AppContext* app, const std::string& sceneFolder) {
     }
     art.stump = LoadSceneTexture(app->renderer, sceneFolder, "stump.png");
     art.rubble = LoadSceneTexture(app->renderer, sceneFolder, "rubble.png");
+    art.cabinFloor = LoadSceneTexture(app->renderer, "cabin", "cabin_floor.png");
+    art.cabinWall = LoadSceneTexture(app->renderer, "cabin", "cabin_wall.png");
 }
 
 void AddObstacle(AppContext* app, ObstacleType type, float x, float y) {
@@ -710,6 +789,65 @@ void BuildKaniksuLevel(AppContext* app) {
     AddObstacle(app, ObstacleType::Fir, 370.0f, 440.0f);
     AddObstacle(app, ObstacleType::RockLarge, 610.0f, 455.0f);
     AddObstacle(app, ObstacleType::Cedar, 135.0f, 400.0f);
+}
+
+// Stage 2: the same forest, but more open - fewer trees and rocks to hide behind.
+void BuildSparseForestLevel(AppContext* app) {
+    app->obstacles.clear();
+    AddObstacle(app, ObstacleType::Fir, 280.0f, 140.0f);
+    AddObstacle(app, ObstacleType::RockSmall, 500.0f, 110.0f);
+    AddObstacle(app, ObstacleType::Larch, 770.0f, 190.0f);
+    AddObstacle(app, ObstacleType::Cedar, 600.0f, 330.0f);
+    AddObstacle(app, ObstacleType::RockLarge, 380.0f, 460.0f);
+    AddObstacle(app, ObstacleType::Fir, 830.0f, 400.0f);
+}
+
+// Stage 3: the cabin fills the right third (x 626-950). The players run across the yard and in
+// through the front door on its left wall. Its walls have window gaps the enemies can shoot
+// through. A few trees and rocks in the yard give the enemies cover.
+constexpr SDL_FRect cabinFloorRect{626.0f, 34.0f, 324.0f, 572.0f};
+constexpr float cabinLeft = 626.0f;
+
+void AddWall(AppContext* app, float x, float y, float w, float h, bool window = false) {
+    app->walls.push_back({{x, y, w, h}, window});
+}
+
+void BuildCabinLevel(AppContext* app) {
+    app->obstacles.clear();
+    // The yard (kept clear of the path to the door, y ~280-370, and the joystick corner)
+    AddObstacle(app, ObstacleType::Cedar, 140.0f, 170.0f);
+    AddObstacle(app, ObstacleType::RockLarge, 300.0f, 150.0f);
+    AddObstacle(app, ObstacleType::Fir, 470.0f, 110.0f);
+    AddObstacle(app, ObstacleType::RockSmall, 330.0f, 480.0f);
+    AddObstacle(app, ObstacleType::Larch, 500.0f, 470.0f);
+
+    constexpr float t = 14.0f; // wall thickness
+    constexpr float right = cabinLeft + 324.0f;
+    // Top wall, with one window
+    AddWall(app, cabinLeft, 34.0f, 94.0f, t);
+    AddWall(app, 720.0f, 34.0f, 70.0f, t, true);
+    AddWall(app, 790.0f, 34.0f, right - 790.0f, t);
+    // Bottom wall, with one window
+    AddWall(app, cabinLeft, 592.0f, 124.0f, t);
+    AddWall(app, 750.0f, 592.0f, 70.0f, t, true);
+    AddWall(app, 820.0f, 592.0f, right - 820.0f, t);
+    // Back (right) wall
+    AddWall(app, right - t, 34.0f, t, 572.0f);
+    // Front (left) wall, facing the yard: window, doorway, window
+    AddWall(app, cabinLeft, 34.0f, t, 96.0f);
+    AddWall(app, cabinLeft, 130.0f, t, 60.0f, true);
+    AddWall(app, cabinLeft, 190.0f, t, 70.0f);
+    // (front door from y 260 to 380)
+    AddWall(app, cabinLeft, 380.0f, t, 70.0f);
+    AddWall(app, cabinLeft, 450.0f, t, 60.0f, true);
+    AddWall(app, cabinLeft, 510.0f, t, 96.0f);
+}
+
+void BuildLevel(AppContext* app, int stage) {
+    app->walls.clear();
+    if (stage == 0) BuildKaniksuLevel(app);
+    else if (stage == 1) BuildSparseForestLevel(app);
+    else BuildCabinLevel(app);
 }
 
 // If a circle overlaps a standing tree/rock, push it out. Returns true if it touched one.
@@ -740,14 +878,59 @@ bool OverlapsObstacle(const AppContext* app, Vector2 position, float radius) {
     return false;
 }
 
+// Push a circle out of any cabin wall or window it overlaps. Returns true if it touched one.
+bool PushOutOfWalls(const AppContext* app, Vector2& position, float radius, Vector2* pushNormal = nullptr) {
+    bool touched = false;
+    for (const Wall& wall : app->walls) {
+        const SDL_FRect& r = wall.rect;
+        const Vector2 closest{std::clamp(position.x, r.x, r.x + r.w), std::clamp(position.y, r.y, r.y + r.h)};
+        const Vector2 offset{position.x - closest.x, position.y - closest.y};
+        const float distance = Length(offset);
+        if (distance >= radius) continue;
+        Vector2 normal;
+        if (distance > 0.001f) {
+            normal = {offset.x / distance, offset.y / distance};
+            position = {closest.x + normal.x * radius, closest.y + normal.y * radius};
+        } else {
+            // Centre is inside the wall: push out through the nearest side.
+            const float left = position.x - r.x, right = r.x + r.w - position.x;
+            const float upSide = position.y - r.y, downSide = r.y + r.h - position.y;
+            const float best = std::min({left, right, upSide, downSide});
+            if (best == left) { normal = {-1.0f, 0.0f}; position.x = r.x - radius; }
+            else if (best == right) { normal = {1.0f, 0.0f}; position.x = r.x + r.w + radius; }
+            else if (best == upSide) { normal = {0.0f, -1.0f}; position.y = r.y - radius; }
+            else { normal = {0.0f, 1.0f}; position.y = r.y + r.h + radius; }
+        }
+        if (pushNormal) *pushNormal = normal;
+        touched = true;
+    }
+    return touched;
+}
+
+// Solid walls stop bullets; windows don't.
+bool BulletHitsWall(const AppContext* app, Vector2 position) {
+    for (const Wall& wall : app->walls) {
+        if (wall.window) continue;
+        const SDL_FRect& r = wall.rect;
+        if (position.x >= r.x - 3.0f && position.x <= r.x + r.w + 3.0f
+            && position.y >= r.y - 3.0f && position.y <= r.y + r.h + 3.0f) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void SpawnEnemy(AppContext* app) {
     Vector2 position;
+    const bool cabin = stageInfo[app->stage].cabin;
+    const float maxX = cabin ? cabinLeft - 90.0f : screenWidth - enemyRadius; // cabin stage: enemies come from the yard
     for (int attempt = 0; attempt < 12; ++attempt) { // find an edge spot that isn't inside a tree/rock
-        const int side = std::uniform_int_distribution<int>(0, 3)(app->randomEngine);
+        int side = std::uniform_int_distribution<int>(0, 3)(app->randomEngine);
+        if (cabin && side == 1) side = 0;
         if (side == 0) position = {enemyRadius, RandomFloat(app, enemyRadius, screenHeight - enemyRadius)};
         if (side == 1) position = {screenWidth - enemyRadius, RandomFloat(app, enemyRadius, screenHeight - enemyRadius)};
-        if (side == 2) position = {RandomFloat(app, enemyRadius, screenWidth - enemyRadius), enemyRadius};
-        if (side == 3) position = {RandomFloat(app, enemyRadius, screenWidth - enemyRadius), screenHeight - enemyRadius};
+        if (side == 2) position = {RandomFloat(app, enemyRadius, maxX), enemyRadius};
+        if (side == 3) position = {RandomFloat(app, enemyRadius, maxX), screenHeight - enemyRadius};
         if (!OverlapsObstacle(app, position, enemyRadius + 4.0f)) break;
     }
 
@@ -812,6 +995,77 @@ void EnemyShoot(AppContext* app, const Enemy& enemy) {
     bullet.speed = enemyBulletSpeed;
     app->bullets.push_back(bullet);
 }
+
+// ============================================================================
+// Game flow
+// ============================================================================
+Vector2 StartPosition(int stage, uint8_t owner) {
+    return owner == ownerHostPlayer ? stageInfo[stage].hostStart : stageInfo[stage].guestStart;
+}
+
+// Build a stage and put everyone at the start. Runs on both phones (the guest when the host's
+// snapshot says the stage changed), so each phone places its own player.
+void SetupStage(AppContext* app, int stage) {
+    app->stage = std::clamp(stage, 0, stageCount - 1);
+    BuildLevel(app, app->stage);
+    app->enemies.clear();
+    app->bullets.clear();
+    app->enemiesSpawned = 0;
+    app->enemiesLeft = stageInfo[app->stage].totalEnemies;
+    app->waveTimer = 0.0f;
+    app->players = {}; // everyone back on full health for the new stage
+    app->player = {entryX, StartPosition(app->stage, MyOwnerId()).y}; // they run in during the intro
+    app->aimDirection = {1.0f, 0.0f};
+    app->phase = GamePhase::Playing;
+    app->phaseTimer = 0.0f;
+}
+
+void StartGame(AppContext* app) {
+    SetupStage(app, 0);
+}
+
+// Waves, stage clear, the run to the next stage, victory. Only the phone in charge runs this.
+void UpdateGameFlow(AppContext* app, float deltaTime) {
+    app->phaseTimer += deltaTime;
+    if (app->phase == GamePhase::Playing) {
+        const StageInfo& info = stageInfo[app->stage];
+        app->enemiesLeft = info.totalEnemies - app->enemiesSpawned + static_cast<int>(app->enemies.size());
+        if (app->phaseTimer < info.introTime || !app->enemies.empty()) return;
+
+        if (app->enemiesSpawned >= info.totalEnemies) {
+            // Stage cleared: run to the next one, or win after the last.
+            app->bullets.clear();
+            app->phase = app->stage + 1 < stageCount ? GamePhase::Transition : GamePhase::Victory;
+            app->phaseTimer = 0.0f;
+            return;
+        }
+        // Everyone in this wave is down: next wave after a short breather.
+        app->waveTimer -= deltaTime;
+        if (app->waveTimer <= 0.0f) {
+            const int count = std::min(info.waveSize, info.totalEnemies - app->enemiesSpawned);
+            for (int i = 0; i < count; ++i) SpawnEnemy(app);
+            app->enemiesSpawned += count;
+            app->waveTimer = waveDelay;
+        }
+    } else if (app->phase == GamePhase::Transition && app->phaseTimer >= transitionTime) {
+        SetupStage(app, app->stage + 1);
+    }
+}
+
+bool InsideRect(float x, float y, const SDL_FRect& r) {
+    return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+}
+
+// A tap on the title or victory screen.
+void HandleMenuTap(AppContext* app, float x, float y) {
+    if (!IsInCharge()) return; // the guest waits for the host
+    if (InsideRect(x, y, startButton)) {
+        if (app->phase == GamePhase::Title) StartGame(app);
+        else if (app->phase == GamePhase::Victory) { app->phase = GamePhase::Title; app->phaseTimer = 0.0f; }
+    } else if (app->phase == GamePhase::Title && usb::isConnected() && InsideRect(x, y, swapSkinsButton)) {
+        app->hostSkin ^= 1;
+    }
+}
 } // namespace
 
 SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
@@ -853,9 +1107,10 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
                                      SDL_LOGICAL_PRESENTATION_LETTERBOX);
     SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND); // allows see-through health bars etc.
 
-    // The first scene: Kaniksu National Forest
+    // Kaniksu National Forest art (all stages), plus the cabin floor/walls for stage 3.
+    // The game opens on the title screen, with the stage 1 forest behind it.
     LoadSceneArt(app, "kaniksu");
-    BuildKaniksuLevel(app);
+    BuildLevel(app, 0);
 
     // If sprites can't be loaded, the game keeps going and draws plain shapes instead.
     if (!LoadSpriteFrames(app, app->playerFrames, "player")) {
@@ -880,9 +1135,6 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
     StartMusic(app);
 
     app->previousFrameTime = SDL_GetTicks();
-    for (int i = 0; i < 3; ++i) {
-        SpawnEnemy(app);
-    }
     SDL_ShowWindow(app->window);
     *appstate = app;
     return SDL_APP_CONTINUE;
@@ -894,6 +1146,18 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
     // Convert mouse and touch positions into our 960x640 game coordinates.
     // This accounts for the black bars SDL adds on screens with a different shape (e.g. wide phones).
     SDL_ConvertEventToRenderCoordinates(app->renderer, event);
+
+    // Title and victory screens: taps/clicks press the menu buttons.
+    if (app->phase == GamePhase::Title || app->phase == GamePhase::Victory) {
+        if (event->type == SDL_EVENT_FINGER_DOWN) HandleMenuTap(app, event->tfinger.x, event->tfinger.y);
+        if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN) HandleMenuTap(app, event->button.x, event->button.y);
+        if (event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat
+            && (event->key.key == SDLK_RETURN || event->key.key == SDLK_SPACE)) {
+            HandleMenuTap(app, startButton.x + 1.0f, startButton.y + 1.0f);
+        }
+        if (event->type == SDL_EVENT_QUIT) return SDL_APP_SUCCESS;
+        return SDL_APP_CONTINUE;
+    }
 
     switch (event->type) {
     case SDL_EVENT_QUIT:
@@ -1022,12 +1286,7 @@ void UpdateWorld(AppContext* app, float deltaTime) {
         }
     }
 
-    // ---- Enemies: spawn, wander, bounce off trees/rocks, shoot ----
-    app->enemySpawnTimer -= deltaTime;
-    if (app->enemySpawnTimer <= 0.0f && app->enemies.size() < 8) {
-        SpawnEnemy(app);
-        app->enemySpawnTimer = 1.8f;
-    }
+    // ---- Enemies: wander, bounce off trees/rocks/walls, shoot (waves are spawned by UpdateGameFlow) ----
     for (Enemy& enemy : app->enemies) {
         enemy.timeToTurn -= deltaTime;
         if (enemy.timeToTurn <= 0.0f) {
@@ -1049,8 +1308,9 @@ void UpdateWorld(AppContext* app, float deltaTime) {
             enemy.position.y = std::clamp(enemy.position.y, enemyRadius, screenHeight - enemyRadius);
         }
         Vector2 normal;
-        if (PushOutOfObstacles(app, enemy.position, enemyRadius, &normal)) {
-            enemy.direction = normal; // walk away from the tree/rock it bumped into
+        if (PushOutOfObstacles(app, enemy.position, enemyRadius, &normal)
+            || PushOutOfWalls(app, enemy.position, enemyRadius, &normal)) {
+            enemy.direction = normal; // walk away from the tree/rock/wall it bumped into
         }
 
         enemy.shootTimer -= deltaTime;
@@ -1088,6 +1348,12 @@ void UpdateWorld(AppContext* app, float deltaTime) {
             }
         }
         if (bulletGone[b]) continue;
+
+        // Cabin walls stop bullets; windows let them through.
+        if (BulletHitsWall(app, bullet.position)) {
+            bulletGone[b] = true;
+            continue;
+        }
 
         if (bullet.owner == ownerEnemy) {
             // Enemy bullets hurt players.
@@ -1164,9 +1430,11 @@ void DrawHearts(SDL_Renderer* renderer, float rightX, float y, const PlayerStatu
     }
 }
 
-// Host player always uses the "player" sprites, guest player the "player2" sprites, on both screens.
+// Which sprite set each player uses. The host picks on the title screen (Swap skins);
+// both phones use the same choice because it travels in every snapshot.
 const std::array<std::array<SDL_Texture*, 4>, 4>& FramesFor(const AppContext* app, uint8_t owner) {
-    return owner == ownerHostPlayer ? app->playerFrames : app->player2Frames;
+    const uint8_t skin = owner == ownerHostPlayer ? app->hostSkin : static_cast<uint8_t>(1 - app->hostSkin);
+    return skin == 0 ? app->playerFrames : app->player2Frames;
 }
 
 void DrawWorld(AppContext* app) {
@@ -1179,6 +1447,16 @@ void DrawWorld(AppContext* app) {
     } else {
         SDL_SetRenderDrawColor(renderer, 38, 52, 32, SDL_ALPHA_OPAQUE);
         SDL_RenderClear(renderer);
+    }
+
+    // Stage 3: the cabin floor
+    if (stageInfo[app->stage].cabin && app->phase != GamePhase::Title) {
+        if (art.cabinFloor) {
+            SDL_RenderTextureTiled(renderer, art.cabinFloor, nullptr, 1.0f, &cabinFloorRect);
+        } else {
+            SDL_SetRenderDrawColor(renderer, 120, 84, 52, 255);
+            SDL_RenderFillRect(renderer, &cabinFloorRect);
+        }
     }
 
     // Stumps and rubble of destroyed trees/rocks (flat on the ground)
@@ -1208,6 +1486,29 @@ void DrawWorld(AppContext* app) {
         if (obstacle.hp < info.maxHp) {
             DrawHealthBar(renderer, {obstacle.position.x, obstacle.position.y - info.radius - 12.0f},
                           34.0f, health, 230, 200, 90);
+        }
+    }
+
+    // Cabin walls: log texture; windows are open gaps with a sill on each side
+    for (const Wall& wall : app->walls) {
+        const SDL_FRect& r = wall.rect;
+        if (!wall.window) {
+            if (art.cabinWall) {
+                SDL_RenderTextureTiled(renderer, art.cabinWall, nullptr, 1.0f, &r);
+            } else {
+                SDL_SetRenderDrawColor(renderer, 92, 60, 36, 255);
+                SDL_RenderFillRect(renderer, &r);
+            }
+            SDL_SetRenderDrawColor(renderer, 40, 26, 16, 255);
+            SDL_RenderRect(renderer, &r);
+        } else {
+            SDL_SetRenderDrawColor(renderer, 160, 120, 80, 255);
+            const bool horizontal = r.w > r.h;
+            const SDL_FRect a = horizontal ? SDL_FRect{r.x, r.y, r.w, 3.0f} : SDL_FRect{r.x, r.y, 3.0f, r.h};
+            const SDL_FRect b = horizontal ? SDL_FRect{r.x, r.y + r.h - 3.0f, r.w, 3.0f}
+                                           : SDL_FRect{r.x + r.w - 3.0f, r.y, 3.0f, r.h};
+            SDL_RenderFillRect(renderer, &a);
+            SDL_RenderFillRect(renderer, &b);
         }
     }
 
@@ -1312,6 +1613,117 @@ void DrawWorld(AppContext* app) {
     }
 }
 
+// Big pixel text: the debug font scaled up.
+void DrawBigText(SDL_Renderer* renderer, float centerX, float y, const char* text, float scale) {
+    SDL_SetRenderScale(renderer, scale, scale);
+    DrawTextCentered(renderer, centerX / scale, y / scale, text);
+    SDL_SetRenderScale(renderer, 1.0f, 1.0f);
+}
+
+void FillScreen(SDL_Renderer* renderer, Uint8 r, Uint8 g, Uint8 b, float alpha) {
+    SDL_SetRenderDrawColor(renderer, r, g, b, static_cast<Uint8>(255.0f * std::clamp(alpha, 0.0f, 1.0f)));
+    const SDL_FRect all{0.0f, 0.0f, static_cast<float>(screenWidth), static_cast<float>(screenHeight)};
+    SDL_RenderFillRect(renderer, &all);
+}
+
+void DrawButton(SDL_Renderer* renderer, const SDL_FRect& rect, const char* label, bool enabled) {
+    SDL_SetRenderDrawColor(renderer, enabled ? 170 : 70, enabled ? 50 : 60, enabled ? 40 : 60, 235);
+    SDL_RenderFillRect(renderer, &rect);
+    SDL_SetRenderDrawColor(renderer, 255, 220, 160, 255);
+    SDL_RenderRect(renderer, &rect);
+    DrawBigText(renderer, rect.x + rect.w * 0.5f, rect.y + rect.h * 0.5f - 8.0f, label, 2.0f);
+}
+
+// Stage name, enemies left, the run between stages and the fades.
+void DrawStageOverlay(AppContext* app) {
+    SDL_Renderer* renderer = app->renderer;
+    const StageInfo& info = stageInfo[app->stage];
+    char text[64];
+    if (app->phase == GamePhase::Playing) {
+        SDL_snprintf(text, sizeof(text), "STAGE %d   ENEMIES LEFT %d", app->stage + 1, app->enemiesLeft);
+        SDL_SetRenderDrawColor(renderer, 240, 230, 200, 255);
+        DrawTextCentered(renderer, screenWidth * 0.5f, 12.0f, text);
+
+        if (app->phaseTimer < fadeInTime) FillScreen(renderer, 0, 0, 0, 1.0f - app->phaseTimer / fadeInTime);
+        if (app->phaseTimer < info.introTime) {
+            SDL_SetRenderDrawColor(renderer, 255, 225, 150, 255);
+            DrawBigText(renderer, screenWidth * 0.5f, screenHeight * 0.5f - 120.0f, info.title, 3.0f);
+            SDL_snprintf(text, sizeof(text), "%d enemies in waves of %d", info.totalEnemies, info.waveSize);
+            SDL_SetRenderDrawColor(renderer, 230, 230, 230, 255);
+            DrawBigText(renderer, screenWidth * 0.5f, screenHeight * 0.5f - 80.0f, text, 1.5f);
+        }
+    } else if (app->phase == GamePhase::Transition) {
+        SDL_SetRenderDrawColor(renderer, 255, 225, 150, 255);
+        DrawBigText(renderer, screenWidth * 0.5f, screenHeight * 0.5f - 120.0f, "AREA CLEARED - MOVE OUT!", 3.0f);
+        if (app->phaseTimer > transitionRunTime) {
+            FillScreen(renderer, 0, 0, 0, (app->phaseTimer - transitionRunTime) / (transitionTime - transitionRunTime));
+        }
+    }
+}
+
+// Title screen (RUBY RIDGE, players, skins, start) and the victory screen.
+void DrawMenu(AppContext* app) {
+    SDL_Renderer* renderer = app->renderer;
+    if (app->sceneArt.background) SDL_RenderTexture(renderer, app->sceneArt.background, nullptr, nullptr);
+    FillScreen(renderer, 0, 0, 0, 0.55f);
+
+    const bool connected = HasRemotePlayer(app);
+    const bool inCharge = IsInCharge();
+
+    if (app->phase == GamePhase::Victory) {
+        SDL_SetRenderDrawColor(renderer, 255, 210, 120, 255);
+        DrawBigText(renderer, screenWidth * 0.5f, 150.0f, "YOU HELD THE RIDGE", 5.0f);
+        SDL_SetRenderDrawColor(renderer, 230, 230, 230, 255);
+        DrawBigText(renderer, screenWidth * 0.5f, 240.0f, "All three stages cleared", 2.0f);
+        if (inCharge) DrawButton(renderer, startButton, "BACK TO TITLE", true);
+        else DrawBigText(renderer, screenWidth * 0.5f, startButton.y + 24.0f, "Waiting for the host...", 2.0f);
+        return;
+    }
+
+    // Title
+    SDL_SetRenderDrawColor(renderer, 200, 40, 40, 255); // shadow
+    DrawBigText(renderer, screenWidth * 0.5f + 5.0f, 75.0f, "RUBY RIDGE", 8.0f);
+    SDL_SetRenderDrawColor(renderer, 255, 215, 140, 255);
+    DrawBigText(renderer, screenWidth * 0.5f, 70.0f, "RUBY RIDGE", 8.0f);
+
+    // Player previews (2x size, idle frame facing down)
+    auto drawPreview = [&](float centerX, uint8_t owner, const char* label) {
+        SDL_Texture* texture = FramesFor(app, owner)[static_cast<size_t>(Facing::Down)][0];
+        const SDL_FRect rect{centerX - playerDrawWidth, 205.0f, playerDrawWidth * 2.0f, playerDrawHeight * 2.0f};
+        if (texture) {
+            SDL_RenderTexture(renderer, texture, nullptr, &rect);
+        } else {
+            SDL_SetRenderDrawColor(renderer, owner == ownerHostPlayer ? 90 : 110, owner == ownerHostPlayer ? 190 : 230,
+                                   owner == ownerHostPlayer ? 255 : 120, 255);
+            DrawFilledRect(renderer, centerX - 28.0f, 240.0f, 56.0f, 56.0f);
+        }
+        SDL_SetRenderDrawColor(renderer, 240, 240, 240, 255);
+        DrawBigText(renderer, centerX, 350.0f, label, 1.5f);
+    };
+    const bool iAmHost = MyOwnerId() == ownerHostPlayer;
+    if (connected) {
+        drawPreview(360.0f, ownerHostPlayer, iAmHost ? "PLAYER 1 (YOU)" : "PLAYER 1");
+        drawPreview(600.0f, ownerGuestPlayer, iAmHost ? "PLAYER 2" : "PLAYER 2 (YOU)");
+        if (iAmHost) DrawButton(renderer, swapSkinsButton, "SWAP SKINS", true);
+        else {
+            SDL_SetRenderDrawColor(renderer, 200, 200, 200, 255);
+            DrawBigText(renderer, screenWidth * 0.5f, swapSkinsButton.y + 14.0f, "The host picks the skins", 1.5f);
+        }
+    } else {
+        drawPreview(screenWidth * 0.5f, ownerHostPlayer, "YOU");
+        SDL_SetRenderDrawColor(renderer, 200, 200, 200, 255);
+        DrawBigText(renderer, screenWidth * 0.5f, swapSkinsButton.y + 14.0f,
+                    "Plug in a second phone for 2 players", 1.5f);
+    }
+
+    if (inCharge) {
+        DrawButton(renderer, startButton, "START", true);
+    } else {
+        SDL_SetRenderDrawColor(renderer, 255, 225, 150, 255);
+        DrawBigText(renderer, screenWidth * 0.5f, startButton.y + 24.0f, "Waiting for the host to start...", 2.0f);
+    }
+}
+
 SDL_AppResult SDL_AppIterate(void* appstate) {
     auto* app = static_cast<AppContext*>(appstate);
     const Uint64 now = SDL_GetTicks();
@@ -1353,20 +1765,48 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         app->fireTimer = 0.0f;
     }
 
+    // Read what the other phone sent first, so the guest knows the current phase and stage.
+    ProcessIncomingMessages(app);
+    if (!IsInCharge()) app->phaseTimer += deltaTime; // smooth between the host's snapshots
+
+    const bool playing = app->phase == GamePhase::Playing;
+    // Start of a stage: run in from the left edge to the start position (through the cabin door in stage 3).
+    const Vector2 startPosition = StartPosition(app->stage, MyOwnerId());
+    const Vector2 toStart{startPosition.x - app->player.x, startPosition.y - app->player.y};
+    const bool runningIn = playing && app->phaseTimer < stageInfo[app->stage].introTime && Length(toStart) > 4.0f;
+    const bool running = app->phase == GamePhase::Transition || runningIn;
     const bool iAmAlive = app->players[MyOwnerId()].IsAlive(); // knocked-out players can't move or shoot
 
+    if (runningIn) {
+        movement = Normalized(toStart);
+        app->shootRequested = false;
+    } else if (running) {
+        // Between stages: both players run off to the right together (no controls).
+        movement = app->phaseTimer < transitionRunTime ? Vector2{1.0f, 0.0f} : Vector2{};
+        app->shootRequested = false;
+    } else if (!playing) {
+        movement = {};
+        app->shootRequested = false;
+    }
+
     const float movementLength = Length(movement);
-    if (iAmAlive && movementLength > 0.12f) {
+    if ((iAmAlive || running) && movementLength > 0.12f) {
         const Vector2 direction = Normalized(movement);
-        app->player.x += direction.x * playerSpeed * deltaTime;
-        app->player.y += direction.y * playerSpeed * deltaTime;
+        const float speed = runningIn ? entryRunSpeed : running ? playerSpeed * 1.1f : playerSpeed;
+        float step = speed * deltaTime;
+        if (runningIn) step = std::min(step, Length(toStart)); // stop exactly on the start position
+        app->player.x += direction.x * step;
+        app->player.y += direction.y * step;
         app->aimDirection = direction;
     }
-    UpdatePlayerAnimation(app, iAmAlive ? movement : Vector2{}, deltaTime); // pick facing + walk frame for the sprite
+    UpdatePlayerAnimation(app, (iAmAlive || running) ? movement : Vector2{}, deltaTime); // facing + walk frame
 
-    app->player.x = std::clamp(app->player.x, playerSize * 0.5f, screenWidth - playerSize * 0.5f);
-    app->player.y = std::clamp(app->player.y, playerSize * 0.5f, screenHeight - playerSize * 0.5f);
-    PushOutOfObstacles(app, app->player, playerHitRadius); // can't walk through trees and rocks
+    if (!running) { // (while running in/out between stages, players may be off screen)
+        app->player.x = std::clamp(app->player.x, playerSize * 0.5f, screenWidth - playerSize * 0.5f);
+        app->player.y = std::clamp(app->player.y, playerSize * 0.5f, screenHeight - playerSize * 0.5f);
+        PushOutOfObstacles(app, app->player, playerHitRadius); // can't walk through trees and rocks
+        PushOutOfWalls(app, app->player, playerHitRadius);     // ...or cabin walls
+    }
 
     if (app->shootRequested) {
         if (!iAmAlive) {
@@ -1379,14 +1819,15 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         app->shootRequested = false;
     }
 
-    // Swap player positions with the other phone, and read whatever it sent us.
+    // Tell the other phone where we are.
     SendMyPlayer(app);
-    ProcessIncomingMessages(app);
 
-    // From here down to the drawing, only the phone in charge updates the world.
-    // The guest just draws the latest snapshot from the host.
+    // Only the phone in charge runs the game; the guest draws the latest snapshot from the host.
     if (IsInCharge()) {
-        UpdateWorld(app, deltaTime);
+        UpdateGameFlow(app, deltaTime);
+        if (app->phase == GamePhase::Playing) {
+            UpdateWorld(app, deltaTime);
+        }
         if (usb::isConnected()) {
             SendSnapshot(app);
         }
@@ -1407,7 +1848,12 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         }
     }
 
-    DrawWorld(app);
+    if (app->phase == GamePhase::Title || app->phase == GamePhase::Victory) {
+        DrawMenu(app);
+    } else {
+        DrawWorld(app);
+        DrawStageOverlay(app);
+    }
 
     // USB status in the top-left corner, with live link diagnostics underneath.
     SDL_SetRenderDrawColor(app->renderer, 200, 210, 230, SDL_ALPHA_OPAQUE);
@@ -1423,6 +1869,11 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             DrawTextCentered(app->renderer, screenWidth * 0.5f, screenHeight * 0.5f - 90.0f,
                              "OTHER PHONE HAS A DIFFERENT BUILD - install the same build on both");
         }
+    }
+
+    if (app->phase != GamePhase::Playing) {
+        SDL_RenderPresent(app->renderer);
+        return SDL_APP_CONTINUE;
     }
 
     // Draw a simple on-screen joystick and shoot button for mouse or touch-style input.
