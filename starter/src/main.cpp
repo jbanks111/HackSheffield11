@@ -144,6 +144,7 @@ struct AppContext {
     SDL_Renderer* renderer = nullptr;
     SDL_Gamepad* gamepad = nullptr;
     std::array<std::array<SDL_Texture*, 4>, 4> playerFrames{};
+    std::array<std::array<SDL_Texture*, 4>, 4> player2Frames{};
     std::array<std::array<SDL_Texture*, 4>, 4> enemyFrames{};
     Facing facing = Facing::Down;
     size_t animationFrame = 0;
@@ -177,8 +178,18 @@ struct AppContext {
     // The other phone's player (received over USB)
     Vector2 remotePlayer{};
     Vector2 remoteAim{1.0f, 0.0f};
+    Facing remoteFacing = Facing::Down;     // sent by the other phone with its position
+    size_t remoteAnimationFrame = 0;
     Uint64 lastRemoteTime = 0;
     std::vector<uint8_t> receiveBuffer;
+
+    // USB link diagnostics (shown under the status line)
+    bool wasConnected = false;
+    int otherProtocol = -1;          // protocol version the other phone reported (-1 = not heard yet)
+    Uint64 lastHelloSent = 0;
+    int countPlayer = 0, countSnapshot = 0, countBad = 0, countRejected = 0; // this second
+    int ratePlayer = 0, rateSnapshot = 0, totalBad = 0, totalRejected = 0;   // shown on screen
+    Uint64 rateWindowStart = 0;
 };
 
 // Am I the phone that runs the game (enemies, bullets, hits)?
@@ -204,9 +215,10 @@ void FireBullet(AppContext* app, Vector2 shooter, Vector2 aim, uint8_t owner) {
 // ============================================================================
 // USB messages
 //
-// Every message is: [type: 1 byte][payload length: 2 bytes][payload]
+// Every message is: [0xA5 marker][type: 1 byte][payload length: 2 bytes][payload]
+// The marker lets the reader find the start of the next message again if anything ever gets out of step.
 //
-//   Player   (both ways)     my x, y, aimX, aimY
+//   Player   (both ways)     my x, y, aimX, aimY, facing, walk frame
 //   Fire     (guest -> host) "I pressed shoot": x, y, aimX, aimY
 //   Snapshot (host -> guest) every enemy and bullet, so the guest draws exactly what the host has
 //
@@ -217,7 +229,13 @@ enum MessageType : uint8_t {
     messagePlayer = 1,
     messageFire = 2,
     messageSnapshot = 3,
+    messageHello = 4,    // "I'm running protocol version N" - sent every second
 };
+
+// Bump this whenever any message layout changes, so mismatched builds are spotted on screen.
+constexpr uint8_t protocolVersion = 3;
+constexpr uint8_t messageMarker = 0xA5;
+constexpr size_t maxMessageLength = 32768;
 
 constexpr size_t maxSnapshotBullets = 500;
 constexpr size_t maxSnapshotEnemies = 200;
@@ -267,7 +285,8 @@ struct MessageReader {
 
 void SendMessage(MessageType type, const MessageWriter& payload) {
     std::vector<uint8_t> message;
-    message.reserve(3 + payload.bytes.size());
+    message.reserve(4 + payload.bytes.size());
+    message.push_back(messageMarker);
     message.push_back(type);
     message.push_back(static_cast<uint8_t>(payload.bytes.size() & 0xFF));
     message.push_back(static_cast<uint8_t>(payload.bytes.size() >> 8));
@@ -279,7 +298,15 @@ void SendMyPlayer(const AppContext* app) {
     MessageWriter w;
     w.Vec(app->player);
     w.Vec(app->aimDirection);
+    w.U8(static_cast<uint8_t>(app->facing));        // so the other phone draws our sprite
+    w.U8(static_cast<uint8_t>(app->animationFrame)); // exactly as we see it
     SendMessage(messagePlayer, w);
+}
+
+void SendHello() {
+    MessageWriter w;
+    w.U8(protocolVersion);
+    SendMessage(messageHello, w);
 }
 
 void SendFire(const AppContext* app) {
@@ -332,7 +359,17 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
             app->remotePlayer = position;
             app->remoteAim = aim;
             app->lastRemoteTime = SDL_GetTicks();
+            app->countPlayer++;
+            if (r.remaining >= 2) { // facing + walk frame (newer builds)
+                app->remoteFacing = static_cast<Facing>(std::min<uint8_t>(r.U8(), 3));
+                app->remoteAnimationFrame = std::min<size_t>(r.U8(), 3);
+            }
+        } else {
+            app->countRejected++;
         }
+    } else if (type == messageHello) {
+        const uint8_t version = r.U8();
+        if (r.ok) app->otherProtocol = version;
     } else if (type == messageFire && IsInCharge()) {
         // The guest pressed shoot: the host creates the bullet.
         const Vector2 position = r.Vec();
@@ -375,29 +412,66 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
             app->obstacles = std::move(obstacles);
             app->enemies = std::move(enemies);
             app->bullets = std::move(bullets);
+            app->countSnapshot++;
+        } else {
+            app->countRejected++; // wrong layout: usually the other phone has a different build
         }
     }
     // Unknown message types are skipped, so newer builds can add messages safely.
 }
 
 void ProcessIncomingMessages(AppContext* app) {
+    // New connection: forget anything left over from the last one, so we start in step.
+    const bool connected = usb::isConnected();
+    if (connected != app->wasConnected) {
+        app->wasConnected = connected;
+        app->receiveBuffer.clear();
+        app->lastRemoteTime = 0;
+        app->otherProtocol = -1;
+        app->lastHelloSent = 0;
+    }
+
     std::vector<uint8_t> incoming = usb::takeIncoming();
     std::vector<uint8_t>& buffer = app->receiveBuffer;
     buffer.insert(buffer.end(), incoming.begin(), incoming.end());
 
     // USB can split or merge messages, so collect bytes and pull out whole messages.
+    // If something doesn't look like a message start, skip a byte and look again (self-healing).
     size_t offset = 0;
-    while (buffer.size() - offset >= 3) {
-        const uint8_t type = buffer[offset];
-        const size_t length = buffer[offset + 1] | (buffer[offset + 2] << 8);
-        if (buffer.size() - offset - 3 < length) {
+    while (buffer.size() - offset >= 4) {
+        const uint8_t marker = buffer[offset];
+        const uint8_t type = buffer[offset + 1];
+        const size_t length = buffer[offset + 2] | (buffer[offset + 3] << 8);
+        if (marker != messageMarker || type < messagePlayer || type > messageHello || length > maxMessageLength) {
+            ++offset;
+            app->countBad++;
+            continue;
+        }
+        if (buffer.size() - offset - 4 < length) {
             break; // rest of this message hasn't arrived yet
         }
-        MessageReader reader{buffer.data() + offset + 3, length};
+        MessageReader reader{buffer.data() + offset + 4, length};
         HandleMessage(app, type, reader);
-        offset += 3 + length;
+        offset += 4 + length;
     }
     buffer.erase(buffer.begin(), buffer.begin() + offset);
+    if (buffer.size() > 4 * maxMessageLength) buffer.clear(); // never let junk pile up
+
+    // Tell the other phone which version we are, once a second.
+    const Uint64 now = SDL_GetTicks();
+    if (connected && now - app->lastHelloSent >= 1000) {
+        SendHello();
+        app->lastHelloSent = now;
+    }
+    // Messages per second, for the on-screen diagnostics.
+    if (now - app->rateWindowStart >= 1000) {
+        app->ratePlayer = app->countPlayer;
+        app->rateSnapshot = app->countSnapshot;
+        app->totalBad += app->countBad;
+        app->totalRejected += app->countRejected;
+        app->countPlayer = app->countSnapshot = app->countBad = app->countRejected = 0;
+        app->rateWindowStart = now;
+    }
 }
 
 // Full path to a file we ship with the game (music, images...).
@@ -751,8 +825,13 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
     }
 
     auto* app = new AppContext{};
-    app->window = SDL_CreateWindow("My SDL Game", screenWidth, screenHeight,
-                                   SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+#ifdef __ANDROID__
+    // Phones: true fullscreen, which hides the status bar that was covering the top of the game.
+    const SDL_WindowFlags windowFlags = SDL_WINDOW_FULLSCREEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#else
+    const SDL_WindowFlags windowFlags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
+    app->window = SDL_CreateWindow("My SDL Game", screenWidth, screenHeight, windowFlags);
     if (!app->window) {
         SDL_Log("SDL_CreateWindow failed: %s", SDL_GetError());
         delete app;
@@ -785,6 +864,10 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
     if (!LoadSpriteFrames(app, app->enemyFrames, "enemy")) {
         SDL_Log("Enemy sprites could not be loaded");
         DestroySpriteFrames(app->enemyFrames);
+    }
+    if (!LoadSpriteFrames(app, app->player2Frames, "player2")) {
+        SDL_Log("Player 2 sprites could not be loaded");
+        DestroySpriteFrames(app->player2Frames);
     }
     int gamepadCount = 0;
     SDL_JoystickID* gamepads = SDL_GetGamepads(&gamepadCount);
@@ -1080,6 +1163,11 @@ void DrawHearts(SDL_Renderer* renderer, float rightX, float y, const PlayerStatu
     }
 }
 
+// Host player always uses the "player" sprites, guest player the "player2" sprites, on both screens.
+const std::array<std::array<SDL_Texture*, 4>, 4>& FramesFor(const AppContext* app, uint8_t owner) {
+    return owner == ownerHostPlayer ? app->playerFrames : app->player2Frames;
+}
+
 void DrawWorld(AppContext* app) {
     SDL_Renderer* renderer = app->renderer;
     const SceneArt& art = app->sceneArt;
@@ -1166,7 +1254,7 @@ void DrawWorld(AppContext* app) {
         DrawFilledRect(renderer, app->player.x - playerSize * 0.5f, app->player.y - playerSize * 0.5f, playerSize, playerSize);
     } else if (BlinkVisible(me)) {
         // The four numbered player frames loop while moving; frame 1 is used while idle.
-        SDL_Texture* playerTexture = app->playerFrames[static_cast<size_t>(app->facing)][app->animationFrame];
+        SDL_Texture* playerTexture = FramesFor(app, MyOwnerId())[static_cast<size_t>(app->facing)][app->animationFrame];
         const SDL_FRect playerRect{app->player.x - playerDrawWidth * 0.5f,
                                    app->player.y - playerDrawHeight * 0.5f,
                                    playerDrawWidth, playerDrawHeight};
@@ -1179,22 +1267,36 @@ void DrawWorld(AppContext* app) {
         }
     }
 
-    // The other phone's player in green
-    const PlayerStatus& partner = app->players[MyOwnerId() == ownerHostPlayer ? ownerGuestPlayer : ownerHostPlayer];
+    // The other phone's player (their own sprite set; green square if sprites are missing)
+    const uint8_t partnerId = MyOwnerId() == ownerHostPlayer ? ownerGuestPlayer : ownerHostPlayer;
+    const PlayerStatus& partner = app->players[partnerId];
     if (HasRemotePlayer(app)) {
+        SDL_Texture* texture = FramesFor(app, partnerId)[static_cast<size_t>(app->remoteFacing)][app->remoteAnimationFrame];
+        const SDL_FRect rect{app->remotePlayer.x - playerDrawWidth * 0.5f,
+                             app->remotePlayer.y - playerDrawHeight * 0.5f,
+                             playerDrawWidth, playerDrawHeight};
         if (!partner.IsAlive()) {
-            SDL_SetRenderDrawColor(renderer, 120, 130, 120, 140);
-            DrawFilledRect(renderer, app->remotePlayer.x - playerSize * 0.5f,
-                           app->remotePlayer.y - playerSize * 0.5f, playerSize, playerSize);
+            // Knocked out: drawn faded
+            if (texture) {
+                SDL_SetTextureAlphaMod(texture, 90);
+                SDL_RenderTexture(renderer, texture, nullptr, &rect);
+                SDL_SetTextureAlphaMod(texture, 255);
+            } else {
+                SDL_SetRenderDrawColor(renderer, 120, 130, 120, 140);
+                DrawFilledRect(renderer, app->remotePlayer.x - playerSize * 0.5f,
+                               app->remotePlayer.y - playerSize * 0.5f, playerSize, playerSize);
+            }
         } else if (BlinkVisible(partner)) {
-            SDL_SetRenderDrawColor(renderer, 110, 230, 120, SDL_ALPHA_OPAQUE);
-            DrawFilledRect(renderer, app->remotePlayer.x - playerSize * 0.5f,
-                           app->remotePlayer.y - playerSize * 0.5f, playerSize, playerSize);
-            SDL_RenderLine(renderer, app->remotePlayer.x, app->remotePlayer.y,
-                           app->remotePlayer.x + app->remoteAim.x * 25.0f,
-                           app->remotePlayer.y + app->remoteAim.y * 25.0f);
+            if (texture) {
+                SDL_RenderTexture(renderer, texture, nullptr, &rect);
+            } else {
+                SDL_SetRenderDrawColor(renderer, 110, 230, 120, SDL_ALPHA_OPAQUE);
+                DrawFilledRect(renderer, app->remotePlayer.x - playerSize * 0.5f,
+                               app->remotePlayer.y - playerSize * 0.5f, playerSize, playerSize);
+            }
         }
     }
+    
 
     // HUD: my hearts (red) top-right, partner's (green) underneath
     DrawHearts(renderer, screenWidth - 10.0f, 10.0f, me, 230, 60, 60);
@@ -1303,11 +1405,24 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             enemy.animationFrame = (enemy.animationFrame + 1) % 4;
         }
     }
+
     DrawWorld(app);
 
-    // USB status in the top-left corner.
+    // USB status in the top-left corner, with live link diagnostics underneath.
     SDL_SetRenderDrawColor(app->renderer, 200, 210, 230, SDL_ALPHA_OPAQUE);
     SDL_RenderDebugText(app->renderer, 10.0f, 10.0f, usb::status().c_str());
+    if (usb::isConnected()) {
+        char line[128];
+        SDL_snprintf(line, sizeof(line), "v%d other:v%d  in/s: player %d world %d  junk %d  rejected %d",
+                     protocolVersion, app->otherProtocol, app->ratePlayer, app->rateSnapshot,
+                     app->totalBad, app->totalRejected);
+        SDL_RenderDebugText(app->renderer, 10.0f, 22.0f, line);
+        if (app->otherProtocol >= 0 && app->otherProtocol != protocolVersion) {
+            SDL_SetRenderDrawColor(app->renderer, 255, 90, 90, SDL_ALPHA_OPAQUE);
+            DrawTextCentered(app->renderer, screenWidth * 0.5f, screenHeight * 0.5f - 90.0f,
+                             "OTHER PHONE HAS A DIFFERENT BUILD - install the same build on both");
+        }
+    }
 
     // Draw a simple on-screen joystick and shoot button for mouse or touch-style input.
     const Vector2 stickCenter = StickCenter();
@@ -1340,6 +1455,7 @@ void SDL_AppQuit(void* appstate, SDL_AppResult) {
         MIX_Quit();
         FreeSceneArt(app->sceneArt);
         DestroySpriteFrames(app->playerFrames);
+        DestroySpriteFrames(app->player2Frames);
         DestroySpriteFrames(app->enemyFrames);
         SDL_DestroyRenderer(app->renderer);
         SDL_DestroyWindow(app->window);

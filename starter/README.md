@@ -1,6 +1,6 @@
 # SDL3 Starter
 
-A small shape based starting point for a game. The player and enemies use their four directional animations in the repository's `player_tiles` folder; numbered frames loop during movement. The blue player square and red enemy circles are hidden behind the sprites. Yellow squares are shots, and the red circle in the lower-right corner is the shoot button.
+A small shape based starting point for a game. Both players and enemies use their four directional animations in the repository's `player_tiles` folder; numbered frames loop during movement. The blue player square, green player-two square, and red enemy circles are hidden behind their sprites. Yellow squares are shots, and the red circle in the lower-right corner is the shoot button.
 
 ## Controls
 

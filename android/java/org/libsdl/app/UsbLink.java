@@ -93,7 +93,11 @@ public class UsbLink {
 
     // Called from C++ on the game thread. Never blocks.
     public static void send(byte[] data) {
-        if (connected) writeQueue.offer(data);
+        if (!connected) return;
+        // If the cable can't keep up, drop the oldest messages rather than falling further and
+        // further behind (each queued item is a whole message, so dropping one is safe).
+        while (writeQueue.size() > 120) writeQueue.poll();
+        writeQueue.offer(data);
     }
 
     // ------------------------------------------------------------ polling
