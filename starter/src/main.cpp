@@ -31,6 +31,9 @@ constexpr float fireInterval = 0.22f;
 constexpr float playerAnimationFrameTime = 0.12f;
 constexpr float playerDrawWidth = 46.0f;
 constexpr float playerDrawHeight = 68.0f;
+constexpr int enemiesPerWave = 3;
+constexpr int totalEnemiesLevel1 = 12;   // 4 waves of 3
+constexpr float timeBetweenWaves = 2.0f; // pause after a wave is cleared
 
 enum class Facing : size_t {
     Down,
@@ -190,6 +193,11 @@ struct AppContext {
     int countPlayer = 0, countSnapshot = 0, countBad = 0, countRejected = 0; // this second
     int ratePlayer = 0, rateSnapshot = 0, totalBad = 0, totalRejected = 0;   // shown on screen
     Uint64 rateWindowStart = 0;
+
+    // The number of enemies spawned so far in the current level. Reset to 0 when starting a new level.
+    int enemiesSpawned = 0;   // how many of this level's enemies have appeared so far
+    float waveTimer = 1.0f;   // short delay before the first wave
+    bool levelComplete = false;
 };
 
 // Am I the phone that runs the game (enemies, bullets, hits)?
@@ -879,10 +887,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
 
     StartMusic(app);
 
-    app->previousFrameTime = SDL_GetTicks();
-    for (int i = 0; i < 3; ++i) {
-        SpawnEnemy(app);
-    }
+
     SDL_ShowWindow(app->window);
     *appstate = app;
     return SDL_APP_CONTINUE;
@@ -1023,11 +1028,22 @@ void UpdateWorld(AppContext* app, float deltaTime) {
     }
 
     // ---- Enemies: spawn, wander, bounce off trees/rocks, shoot ----
-    app->enemySpawnTimer -= deltaTime;
-    if (app->enemySpawnTimer <= 0.0f && app->enemies.size() < 8) {
-        SpawnEnemy(app);
-        app->enemySpawnTimer = 1.8f;
+
+    // Spawn a new enemy every 1.8 seconds, up to a maximum of 8.
+    // Next wave arrives only once the current wave is wiped out.
+    if (app->enemies.empty() && app->enemiesSpawned < totalEnemiesLevel1) {
+        app->waveTimer -= deltaTime;
+        if (app->waveTimer <= 0.0f) {
+            for (int i = 0; i < enemiesPerWave && app->enemiesSpawned < totalEnemiesLevel1; ++i) {
+                SpawnEnemy(app);
+                ++app->enemiesSpawned;
+            }
+            app->waveTimer = timeBetweenWaves;
+        }
+    } else if (app->enemies.empty() && app->enemiesSpawned >= totalEnemiesLevel1) {
+        app->levelComplete = true; // all 12 dead: show a "Level 1 complete" screen later
     }
+
     for (Enemy& enemy : app->enemies) {
         enemy.timeToTurn -= deltaTime;
         if (enemy.timeToTurn <= 0.0f) {
