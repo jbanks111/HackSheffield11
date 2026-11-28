@@ -1,0 +1,24 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="18.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <ClCompile Include="C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\src\main.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <CustomBuild Include="C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\CMakeLists.txt" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\src\iosLaunchScreen.storyboard">
+      <Filter>Resources</Filter>
+    </None>
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="Resources">
+      <UniqueIdentifier>{EDD46C04-FD80-3E49-A31E-CD202BB56D3F}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files">
+      <UniqueIdentifier>{61CECA2A-3A56-3CA0-8B04-D04BD87AE0F7}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+</Project>

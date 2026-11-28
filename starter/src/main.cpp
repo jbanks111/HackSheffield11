@@ -4,11 +4,15 @@
 #include <SDL3_mixer/SDL_mixer.h>
 
 #include <string>
+#include <SDL3_image/SDL_image.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <random>
+#include <string>
 #include <vector>
 
 #include "usb_link.h"
@@ -24,6 +28,16 @@ constexpr float stickDeadZone = 8.0f;
 constexpr float shootButtonRadius = 42.0f;
 constexpr float enemyRadius = 16.0f;
 constexpr float fireInterval = 0.22f;
+constexpr float playerAnimationFrameTime = 0.12f;
+constexpr float playerDrawWidth = 46.0f;
+constexpr float playerDrawHeight = 68.0f;
+
+enum class Facing : size_t {
+    Down,
+    Left,
+    Right,
+    Up,
+};
 
 struct Vector2 {
     float x = 0.0f;
@@ -58,6 +72,10 @@ struct AppContext {
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
     SDL_Gamepad* gamepad = nullptr;
+    std::array<std::array<SDL_Texture*, 4>, 4> playerFrames{};
+    Facing facing = Facing::Down;
+    size_t animationFrame = 0;
+    float animationTimer = 0.0f;
     Vector2 player{screenWidth * 0.5f, screenHeight * 0.5f};
     Vector2 aimDirection{1.0f, 0.0f};
     Vector2 stickInput{};
@@ -174,6 +192,83 @@ Vector2 ShootButtonCenter() {
     return {screenWidth - 100.0f, screenHeight - 100.0f};
 }
 
+bool LoadPlayerFrames(AppContext* app, const std::filesystem::path& assetDirectory) {
+    constexpr std::array<const char*, 4> directions{"down", "left", "right", "up"};
+    for (size_t direction = 0; direction < directions.size(); ++direction) {
+        for (size_t frame = 0; frame < app->playerFrames[direction].size(); ++frame) {
+            const std::string stem = std::string("player_") + directions[direction] + "_" + std::to_string(frame + 1);
+            std::filesystem::path path;
+            for (const char* extension : {".png", ".jpg", ".jpeg"}) {
+                const auto candidate = assetDirectory / "player_tiles" / (stem + extension);
+                if (std::filesystem::exists(candidate)) {
+                    path = candidate;
+                    break;
+                }
+            }
+            if (path.empty()) {
+                SDL_Log("Missing player frame %s (.png, .jpg, or .jpeg)", stem.c_str());
+                return false;
+            }
+            SDL_Surface* loaded = IMG_Load(path.string().c_str());
+            if (!loaded) {
+                SDL_Log("Could not load player frame %s: %s", path.string().c_str(), SDL_GetError());
+                return false;
+            }
+            SDL_Surface* rgba = SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_RGBA32);
+            SDL_DestroySurface(loaded);
+            if (!rgba) {
+                SDL_Log("Could not prepare player frame %s: %s", path.string().c_str(), SDL_GetError());
+                return false;
+            }
+            const SDL_PixelFormatDetails* format = SDL_GetPixelFormatDetails(rgba->format);
+            const bool isJpeg = path.extension() == ".jpg" || path.extension() == ".jpeg";
+            if (isJpeg && SDL_LockSurface(rgba)) {
+                for (int y = 0; y < rgba->h; ++y) {
+                    auto* row = reinterpret_cast<Uint32*>(static_cast<Uint8*>(rgba->pixels) + y * rgba->pitch);
+                    for (int x = 0; x < rgba->w; ++x) {
+                        Uint8 red, green, blue, alpha;
+                        SDL_GetRGBA(row[x], format, nullptr, &red, &green, &blue, &alpha);
+                        // The supplied JPGs have a near-white paper background.
+                        if (red > 232 && green > 232 && blue > 232) {
+                            row[x] = SDL_MapRGBA(format, nullptr, red, green, blue, 0);
+                        }
+                    }
+                }
+                SDL_UnlockSurface(rgba);
+            }
+            app->playerFrames[direction][frame] = SDL_CreateTextureFromSurface(app->renderer, rgba);
+            SDL_DestroySurface(rgba);
+            if (!app->playerFrames[direction][frame]) {
+                SDL_Log("Could not create player texture %s: %s", path.string().c_str(), SDL_GetError());
+                return false;
+            }
+            SDL_SetTextureBlendMode(app->playerFrames[direction][frame], SDL_BLENDMODE_BLEND);
+            SDL_SetTextureScaleMode(app->playerFrames[direction][frame], SDL_SCALEMODE_NEAREST);
+        }
+    }
+    return true;
+}
+
+void UpdatePlayerAnimation(AppContext* app, Vector2 movement, float deltaTime) {
+    if (std::abs(movement.x) > std::abs(movement.y)) {
+        app->facing = movement.x < 0.0f ? Facing::Left : Facing::Right;
+    } else if (std::abs(movement.y) > 0.0001f) {
+        app->facing = movement.y < 0.0f ? Facing::Up : Facing::Down;
+    }
+
+    if (Length(movement) <= 0.12f) {
+        app->animationFrame = 0;
+        app->animationTimer = 0.0f;
+        return;
+    }
+
+    app->animationTimer += deltaTime;
+    while (app->animationTimer >= playerAnimationFrameTime) {
+        app->animationTimer -= playerAnimationFrameTime;
+        app->animationFrame = (app->animationFrame + 1) % 4;
+    }
+}
+
 bool IsInsideCircle(float x, float y, Vector2 center, float radius) {
     const float dx = x - center.x;
     const float dy = y - center.y;
@@ -268,6 +363,19 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
     SDL_SetRenderLogicalPresentation(app->renderer, screenWidth, screenHeight,
                                      SDL_LOGICAL_PRESENTATION_LETTERBOX);
 
+    const char* basePath = SDL_GetBasePath();
+    if (!basePath || !LoadPlayerFrames(app, std::filesystem::path(basePath))) {
+        for (const auto& direction : app->playerFrames) {
+            for (SDL_Texture* frame : direction) {
+                if (frame) SDL_DestroyTexture(frame);
+            }
+        }
+        SDL_DestroyRenderer(app->renderer);
+        SDL_DestroyWindow(app->window);
+        delete app;
+        SDL_Quit();
+        return SDL_APP_FAILURE;
+    }
     int gamepadCount = 0;
     SDL_JoystickID* gamepads = SDL_GetGamepads(&gamepadCount);
     if (gamepads && gamepadCount > 0) {
@@ -452,6 +560,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         app->player.y += direction.y * playerSpeed * deltaTime;
         app->aimDirection = direction;
     }
+    UpdatePlayerAnimation(app, movement, deltaTime);
 
     app->player.x = std::clamp(app->player.x, playerSize * 0.5f, screenWidth - playerSize * 0.5f);
     app->player.y = std::clamp(app->player.y, playerSize * 0.5f, screenHeight - playerSize * 0.5f);
@@ -534,13 +643,18 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         DrawCircle(app->renderer, enemy.position, enemyRadius);
     }
 
-    // Draw the player and a short line showing the current firing direction.
+    // Keep the original blue player as the joystick-controlled base, then overlay its directional sprite.
     SDL_SetRenderDrawColor(app->renderer, 90, 190, 255, SDL_ALPHA_OPAQUE);
     DrawFilledRect(app->renderer, app->player.x - playerSize * 0.5f,
                    app->player.y - playerSize * 0.5f, playerSize, playerSize);
-    SDL_RenderLine(app->renderer, app->player.x, app->player.y,
-                   app->player.x + app->aimDirection.x * 25.0f,
-                   app->player.y + app->aimDirection.y * 25.0f);
+
+    // The four numbered frames loop while moving; the first frame is the idle pose.
+    const size_t facingIndex = static_cast<size_t>(app->facing);
+    SDL_Texture* playerTexture = app->playerFrames[facingIndex][app->animationFrame];
+    const SDL_FRect playerRect{app->player.x - playerDrawWidth * 0.5f,
+                               app->player.y - playerDrawHeight * 0.5f,
+                               playerDrawWidth, playerDrawHeight};
+    SDL_RenderTexture(app->renderer, playerTexture, nullptr, &playerRect);
 
     // Draw the other phone's player in green.
     if (HasRemotePlayer(app)) {
@@ -585,6 +699,11 @@ void SDL_AppQuit(void* appstate, SDL_AppResult) {
             MIX_DestroyAudio(app->music);
         }
         MIX_Quit();
+        for (const auto& direction : app->playerFrames) {
+            for (SDL_Texture* frame : direction) {
+                if (frame) SDL_DestroyTexture(frame);
+            }
+        }
         SDL_DestroyRenderer(app->renderer);
         SDL_DestroyWindow(app->window);
         delete app;
