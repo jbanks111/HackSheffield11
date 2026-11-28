@@ -62,4 +62,8 @@ add_custom_command(TARGET ${STARTER_TARGET} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/../scenes"
         "$<TARGET_FILE_DIR:${STARTER_TARGET}>/scenes"
+    # Player weapons beside the executable
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/weapons"
+        "$<TARGET_FILE_DIR:${STARTER_TARGET}>/weapons"
 )

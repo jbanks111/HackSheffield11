@@ -9,7 +9,7 @@ A small shape based starting point for a game. Both players and enemies use thei
 - Keyboard: WASD or arrow keys to move, Space to shoot, Escape to quit.
 - Gamepad: left stick to move, South face button (A on Xbox, Cross on PlayStation) to shoot.
 
-The right aiming joystick controls shot direction independently of player movement. Shooting while aiming repeats automatically; a center tap fires one auto-aimed shot at the nearest enemy. Each player has 10 shots; after the magazine empties, firing pauses for 2 seconds, then ammo regenerates one round every 0.25 seconds. Ammo is shown below the health hearts. When movement stops, the player keeps facing the last direction moved. Enemies appear around the edges, wander, and disappear when hit by a shot.
+The right aiming joystick controls shot direction independently of player movement. Shooting while aiming repeats automatically; a center tap fires at the nearest enemy. Player one carries a rifle that fires one bullet per shot. Player two carries a shotgun that fires five pellets in a fan per shot; a volley uses one ammo round. Each player has 10 shots; after the magazine empties, firing pauses for 2 seconds, then ammo regenerates one round every 0.25 seconds. Ammo is shown below the health hearts. When movement stops, the player keeps facing the last direction moved. Enemies appear around the edges, wander, and disappear when hit by a shot.
 
 ## Build
 
