@@ -56,14 +56,28 @@ float Length(Vector2 value) {
     return std::sqrt(value.x * value.x + value.y * value.y);
 }
 
-// Who fired a bullet. Enemies will get their own owner when they start shooting back.
+// ---- Combat tuning (change these freely) ----
+constexpr int playerMaxHp = 5;
+constexpr int enemyMaxHp = 3;
+constexpr float playerHitRadius = 14.0f;
+constexpr float playerInvulnerableTime = 1.0f; // after being hit
+constexpr float playerRespawnTime = 4.0f;      // when knocked out
+constexpr float enemyBulletSpeed = 240.0f;
+constexpr float enemyShootRange = 520.0f;
+constexpr float enemyShootMinDelay = 1.6f;
+constexpr float enemyShootMaxDelay = 3.2f;
+constexpr float hitFlashTime = 0.12f;
+
+// Who fired a bullet.
 constexpr uint8_t ownerHostPlayer = 0;  // the player on the USB host phone (or single player)
 constexpr uint8_t ownerGuestPlayer = 1; // the player on the other phone
+constexpr uint8_t ownerEnemy = 2;
 
 struct Bullet {
     Vector2 position;
     Vector2 direction;
     uint8_t owner = ownerHostPlayer;
+    float speed = bulletSpeed;
 };
 
 struct Enemy {
@@ -71,9 +85,58 @@ struct Enemy {
     Vector2 direction;
     float speed = 70.0f;
     float timeToTurn = 0.0f;
-    Facing facing = Facing::Down;
+    int hp = enemyMaxHp;
+    float shootTimer = 2.0f;
+    float hitFlash = 0.0f;
+    Facing facing = Facing::Down;   // for the enemy sprite
     size_t animationFrame = 0;
     float animationTimer = 0.0f;
+};
+
+// Hit points, invulnerability and respawn for one player. Index 0 = host player, 1 = guest player.
+struct PlayerStatus {
+    int hp = playerMaxHp;
+    float invulnerable = 0.0f;
+    float respawn = 0.0f;
+    bool IsAlive() const { return hp > 0; }
+};
+
+// ---- Scene objects: trees and rocks that block movement and take damage ----
+enum class ObstacleType : uint8_t { Cedar, Fir, Larch, RockLarge, RockSmall, Count };
+
+struct ObstacleInfo {
+    const char* file;   // image inside the scene folder
+    float radius;       // collision circle
+    int maxHp;
+    bool isRock;        // rocks leave rubble, trees leave a stump
+};
+
+constexpr std::array<ObstacleInfo, static_cast<size_t>(ObstacleType::Count)> obstacleInfo{{
+    {"tree_cedar.png", 30.0f, 10, false},
+    {"tree_fir.png", 28.0f, 10, false},
+    {"tree_larch.png", 26.0f, 8, false},
+    {"rock_large.png", 31.0f, 20, true},
+    {"rock_small.png", 18.0f, 10, true},
+}};
+
+const ObstacleInfo& InfoFor(ObstacleType type) {
+    return obstacleInfo[static_cast<size_t>(type)];
+}
+
+struct Obstacle {
+    Vector2 position;
+    ObstacleType type = ObstacleType::Fir;
+    int hp = 1;
+    float hitFlash = 0.0f;
+    bool IsStanding() const { return hp > 0; } // destroyed ones stay as a stump/rubble you can walk over
+};
+
+// Art for one scene (map). Every scene lives in its own folder under scenes/.
+struct SceneArt {
+    SDL_Texture* background = nullptr;
+    std::array<SDL_Texture*, static_cast<size_t>(ObstacleType::Count)> obstacles{};
+    SDL_Texture* stump = nullptr;
+    SDL_Texture* rubble = nullptr;
 };
 
 struct AppContext {
@@ -90,6 +153,9 @@ struct AppContext {
     Vector2 stickInput{};
     std::vector<Bullet> bullets;
     std::vector<Enemy> enemies;
+    std::vector<Obstacle> obstacles;
+    std::array<PlayerStatus, 2> players{}; // [0] host player, [1] guest player
+    SceneArt sceneArt;
     std::mt19937 randomEngine{std::random_device{}()};
     Uint64 previousFrameTime = 0;
     float enemySpawnTimer = 0.0f;
@@ -225,11 +291,28 @@ void SendFire(const AppContext* app) {
 
 void SendSnapshot(const AppContext* app) {
     MessageWriter w;
+    // Both players' health
+    for (const PlayerStatus& status : app->players) {
+        w.U8(static_cast<uint8_t>(std::max(status.hp, 0)));
+        w.U8(status.invulnerable > 0.0f ? 1 : 0);
+        w.U16(static_cast<uint16_t>(std::max(status.respawn, 0.0f) * 1000.0f));
+    }
+    // Trees and rocks
+    w.U16(static_cast<uint16_t>(app->obstacles.size()));
+    for (const Obstacle& obstacle : app->obstacles) {
+        w.Vec(obstacle.position);
+        w.U8(static_cast<uint8_t>(obstacle.type));
+        w.U8(static_cast<uint8_t>(std::max(obstacle.hp, 0)));
+        w.U8(obstacle.hitFlash > 0.0f ? 1 : 0);
+    }
+    // Enemies
     const size_t enemyCount = std::min(app->enemies.size(), maxSnapshotEnemies);
     w.U16(static_cast<uint16_t>(enemyCount));
     for (size_t i = 0; i < enemyCount; ++i) {
         w.Vec(app->enemies[i].position);
         w.Vec(app->enemies[i].direction);
+        w.U8(static_cast<uint8_t>(std::max(app->enemies[i].hp, 0)));
+        w.U8(app->enemies[i].hitFlash > 0.0f ? 1 : 0);
     }
     const size_t bulletCount = std::min(app->bullets.size(), maxSnapshotBullets);
     w.U16(static_cast<uint16_t>(bulletCount));
@@ -259,10 +342,27 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
         }
     } else if (type == messageSnapshot && !IsInCharge()) {
         // The host's view of the world replaces ours.
+        std::array<PlayerStatus, 2> players{};
+        for (PlayerStatus& status : players) {
+            status.hp = r.U8();
+            status.invulnerable = r.U8() ? 0.1f : 0.0f;
+            status.respawn = r.U16() / 1000.0f;
+        }
+        std::vector<Obstacle> obstacles(r.U16());
+        for (Obstacle& obstacle : obstacles) {
+            obstacle.position = r.Vec();
+            const uint8_t type = r.U8();
+            obstacle.type = type < static_cast<uint8_t>(ObstacleType::Count)
+                ? static_cast<ObstacleType>(type) : ObstacleType::Fir;
+            obstacle.hp = r.U8();
+            obstacle.hitFlash = r.U8() ? hitFlashTime : 0.0f;
+        }
         std::vector<Enemy> enemies(r.U16());
         for (Enemy& enemy : enemies) {
             enemy.position = r.Vec();
             enemy.direction = r.Vec();
+            enemy.hp = r.U8();
+            enemy.hitFlash = r.U8() ? hitFlashTime : 0.0f;
         }
         std::vector<Bullet> bullets(r.U16());
         for (Bullet& bullet : bullets) {
@@ -271,6 +371,8 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
             bullet.owner = r.U8();
         }
         if (r.ok) {
+            app->players = players;
+            app->obstacles = std::move(obstacles);
             app->enemies = std::move(enemies);
             app->bullets = std::move(bullets);
         }
@@ -476,17 +578,165 @@ float RandomFloat(AppContext* app, float minimum, float maximum) {
     return std::uniform_real_distribution<float>(minimum, maximum)(app->randomEngine);
 }
 
+float Distance(Vector2 a, Vector2 b) {
+    return Length({a.x - b.x, a.y - b.y});
+}
+
+// ============================================================================
+// Scenes: background + trees/rocks. Art lives in scenes/<name>/ (copied into the app by CMake).
+// ============================================================================
+SDL_Texture* LoadSceneTexture(SDL_Renderer* renderer, const std::string& sceneFolder, const char* file) {
+    const std::string path = AssetPath(("scenes/" + sceneFolder + "/" + file).c_str());
+    SDL_Texture* texture = IMG_LoadTexture(renderer, path.c_str());
+    if (!texture) {
+        SDL_Log("Could not load %s: %s", path.c_str(), SDL_GetError()); // game falls back to shapes
+    }
+    return texture;
+}
+
+void FreeSceneArt(SceneArt& art) {
+    auto destroy = [](SDL_Texture*& texture) {
+        if (texture) SDL_DestroyTexture(texture);
+        texture = nullptr;
+    };
+    destroy(art.background);
+    for (SDL_Texture*& texture : art.obstacles) destroy(texture);
+    destroy(art.stump);
+    destroy(art.rubble);
+}
+
+void LoadSceneArt(AppContext* app, const std::string& sceneFolder) {
+    FreeSceneArt(app->sceneArt);
+    SceneArt& art = app->sceneArt;
+    art.background = LoadSceneTexture(app->renderer, sceneFolder, "background.png");
+    for (size_t i = 0; i < art.obstacles.size(); ++i) {
+        art.obstacles[i] = LoadSceneTexture(app->renderer, sceneFolder, obstacleInfo[i].file);
+    }
+    art.stump = LoadSceneTexture(app->renderer, sceneFolder, "stump.png");
+    art.rubble = LoadSceneTexture(app->renderer, sceneFolder, "rubble.png");
+}
+
+void AddObstacle(AppContext* app, ObstacleType type, float x, float y) {
+    app->obstacles.push_back({{x, y}, type, InfoFor(type).maxHp, 0.0f});
+}
+
+// Kaniksu National Forest: cedar, fir and golden larch, with granite boulders.
+// Kept clear of the centre (where players start) and the two touch controls in the bottom corners.
+void BuildKaniksuLevel(AppContext* app) {
+    app->obstacles.clear();
+    AddObstacle(app, ObstacleType::Cedar, 170.0f, 140.0f);
+    AddObstacle(app, ObstacleType::Fir, 330.0f, 90.0f);
+    AddObstacle(app, ObstacleType::Larch, 620.0f, 115.0f);
+    AddObstacle(app, ObstacleType::Cedar, 800.0f, 160.0f);
+    AddObstacle(app, ObstacleType::Fir, 250.0f, 300.0f);
+    AddObstacle(app, ObstacleType::RockLarge, 410.0f, 215.0f);
+    AddObstacle(app, ObstacleType::RockSmall, 565.0f, 245.0f);
+    AddObstacle(app, ObstacleType::Larch, 710.0f, 335.0f);
+    AddObstacle(app, ObstacleType::RockSmall, 830.0f, 290.0f);
+    AddObstacle(app, ObstacleType::Fir, 370.0f, 440.0f);
+    AddObstacle(app, ObstacleType::RockLarge, 610.0f, 455.0f);
+    AddObstacle(app, ObstacleType::Cedar, 135.0f, 400.0f);
+}
+
+// If a circle overlaps a standing tree/rock, push it out. Returns true if it touched one.
+bool PushOutOfObstacles(const AppContext* app, Vector2& position, float radius, Vector2* pushNormal = nullptr) {
+    bool touched = false;
+    for (const Obstacle& obstacle : app->obstacles) {
+        if (!obstacle.IsStanding()) continue;
+        const float minDistance = radius + InfoFor(obstacle.type).radius;
+        Vector2 offset{position.x - obstacle.position.x, position.y - obstacle.position.y};
+        const float distance = Length(offset);
+        if (distance < minDistance) {
+            const Vector2 normal = distance > 0.001f ? Vector2{offset.x / distance, offset.y / distance} : Vector2{1.0f, 0.0f};
+            position.x = obstacle.position.x + normal.x * minDistance;
+            position.y = obstacle.position.y + normal.y * minDistance;
+            if (pushNormal) *pushNormal = normal;
+            touched = true;
+        }
+    }
+    return touched;
+}
+
+bool OverlapsObstacle(const AppContext* app, Vector2 position, float radius) {
+    for (const Obstacle& obstacle : app->obstacles) {
+        if (obstacle.IsStanding() && Distance(position, obstacle.position) < radius + InfoFor(obstacle.type).radius) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void SpawnEnemy(AppContext* app) {
-    const int side = std::uniform_int_distribution<int>(0, 3)(app->randomEngine);
     Vector2 position;
-    if (side == 0) position = {enemyRadius, RandomFloat(app, enemyRadius, screenHeight - enemyRadius)};
-    if (side == 1) position = {screenWidth - enemyRadius, RandomFloat(app, enemyRadius, screenHeight - enemyRadius)};
-    if (side == 2) position = {RandomFloat(app, enemyRadius, screenWidth - enemyRadius), enemyRadius};
-    if (side == 3) position = {RandomFloat(app, enemyRadius, screenWidth - enemyRadius), screenHeight - enemyRadius};
+    for (int attempt = 0; attempt < 12; ++attempt) { // find an edge spot that isn't inside a tree/rock
+        const int side = std::uniform_int_distribution<int>(0, 3)(app->randomEngine);
+        if (side == 0) position = {enemyRadius, RandomFloat(app, enemyRadius, screenHeight - enemyRadius)};
+        if (side == 1) position = {screenWidth - enemyRadius, RandomFloat(app, enemyRadius, screenHeight - enemyRadius)};
+        if (side == 2) position = {RandomFloat(app, enemyRadius, screenWidth - enemyRadius), enemyRadius};
+        if (side == 3) position = {RandomFloat(app, enemyRadius, screenWidth - enemyRadius), screenHeight - enemyRadius};
+        if (!OverlapsObstacle(app, position, enemyRadius + 4.0f)) break;
+    }
 
     const float angle = RandomFloat(app, 0.0f, 6.2831853f);
-    app->enemies.push_back({position, {std::cos(angle), std::sin(angle)},
-                            RandomFloat(app, 45.0f, 95.0f), RandomFloat(app, 0.5f, 1.8f)});
+    Enemy enemy;
+    enemy.position = position;
+    enemy.direction = {std::cos(angle), std::sin(angle)};
+    enemy.speed = RandomFloat(app, 45.0f, 95.0f);
+    enemy.timeToTurn = RandomFloat(app, 0.5f, 1.8f);
+    enemy.shootTimer = RandomFloat(app, enemyShootMinDelay, enemyShootMaxDelay);
+    app->enemies.push_back(enemy);
+}
+
+// ============================================================================
+// Combat
+// ============================================================================
+void DamagePlayer(AppContext* app, size_t index) {
+    PlayerStatus& status = app->players[index];
+    if (!status.IsAlive() || status.invulnerable > 0.0f) return;
+    status.hp -= 1;
+    status.invulnerable = playerInvulnerableTime;
+    if (status.hp <= 0) {
+        status.hp = 0;
+        status.respawn = playerRespawnTime;
+    }
+}
+
+// Where each player is, and whether they can currently be hit. Index 0 host, 1 guest.
+bool PlayerTarget(const AppContext* app, size_t index, Vector2& position) {
+    if (!app->players[index].IsAlive()) return false;
+    if (index == ownerHostPlayer) {
+        position = app->player;
+        return true;
+    }
+    if (usb::isConnected() && app->lastRemoteTime != 0 && SDL_GetTicks() - app->lastRemoteTime < 1000) {
+        position = app->remotePlayer;
+        return true;
+    }
+    return false;
+}
+
+void EnemyShoot(AppContext* app, const Enemy& enemy) {
+    // Aim at the nearest living player in range.
+    Vector2 best{};
+    float bestDistance = enemyShootRange;
+    bool found = false;
+    for (size_t i = 0; i < app->players.size(); ++i) {
+        Vector2 target;
+        if (PlayerTarget(app, i, target) && Distance(enemy.position, target) < bestDistance) {
+            best = target;
+            bestDistance = Distance(enemy.position, target);
+            found = true;
+        }
+    }
+    if (!found) return;
+    const Vector2 direction = Normalized({best.x - enemy.position.x, best.y - enemy.position.y});
+    Bullet bullet;
+    bullet.position = {enemy.position.x + direction.x * (enemyRadius + 6.0f),
+                       enemy.position.y + direction.y * (enemyRadius + 6.0f)};
+    bullet.direction = direction;
+    bullet.owner = ownerEnemy;
+    bullet.speed = enemyBulletSpeed;
+    app->bullets.push_back(bullet);
 }
 } // namespace
 
@@ -521,7 +771,13 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
 
     SDL_SetRenderLogicalPresentation(app->renderer, screenWidth, screenHeight,
                                      SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND); // allows see-through health bars etc.
 
+    // The first scene: Kaniksu National Forest
+    LoadSceneArt(app, "kaniksu");
+    BuildKaniksuLevel(app);
+
+    // If sprites can't be loaded, the game keeps going and draws plain shapes instead.
     if (!LoadSpriteFrames(app, app->playerFrames, "player")) {
         SDL_Log("Player sprites could not be loaded");
         DestroySpriteFrames(app->playerFrames);
@@ -668,6 +924,21 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
 
 // Move enemies and bullets and work out hits. Only the phone in charge calls this.
 void UpdateWorld(AppContext* app, float deltaTime) {
+    // ---- Players: invulnerability and respawning ----
+    for (size_t i = 0; i < app->players.size(); ++i) {
+        PlayerStatus& status = app->players[i];
+        status.invulnerable = std::max(0.0f, status.invulnerable - deltaTime);
+        if (!status.IsAlive()) {
+            status.respawn -= deltaTime;
+            if (status.respawn <= 0.0f) {
+                status.hp = playerMaxHp;
+                status.respawn = 0.0f;
+                status.invulnerable = 2.0f; // a moment of safety after coming back
+            }
+        }
+    }
+
+    // ---- Enemies: spawn, wander, bounce off trees/rocks, shoot ----
     app->enemySpawnTimer -= deltaTime;
     if (app->enemySpawnTimer <= 0.0f && app->enemies.size() < 8) {
         SpawnEnemy(app);
@@ -693,35 +964,249 @@ void UpdateWorld(AppContext* app, float deltaTime) {
             enemy.direction.y *= -1.0f;
             enemy.position.y = std::clamp(enemy.position.y, enemyRadius, screenHeight - enemyRadius);
         }
+        Vector2 normal;
+        if (PushOutOfObstacles(app, enemy.position, enemyRadius, &normal)) {
+            enemy.direction = normal; // walk away from the tree/rock it bumped into
+        }
+
+        enemy.shootTimer -= deltaTime;
+        if (enemy.shootTimer <= 0.0f) {
+            EnemyShoot(app, enemy);
+            enemy.shootTimer = RandomFloat(app, enemyShootMinDelay, enemyShootMaxDelay);
+        }
+
+        // Touching an enemy hurts.
+        for (size_t i = 0; i < app->players.size(); ++i) {
+            Vector2 target;
+            if (PlayerTarget(app, i, target) && Distance(enemy.position, target) < enemyRadius + playerHitRadius) {
+                DamagePlayer(app, i);
+            }
+        }
     }
 
+    // ---- Bullets: move, then hit trees/rocks, enemies or players ----
     for (Bullet& bullet : app->bullets) {
-        bullet.position.x += bullet.direction.x * bulletSpeed * deltaTime;
-        bullet.position.y += bullet.direction.y * bulletSpeed * deltaTime;
+        bullet.position.x += bullet.direction.x * bullet.speed * deltaTime;
+        bullet.position.y += bullet.direction.y * bullet.speed * deltaTime;
     }
 
-    for (size_t bulletIndex = 0; bulletIndex < app->bullets.size();) {
-        bool hit = false;
-        for (size_t enemyIndex = 0; enemyIndex < app->enemies.size(); ++enemyIndex) {
-            const float dx = app->bullets[bulletIndex].position.x - app->enemies[enemyIndex].position.x;
-            const float dy = app->bullets[bulletIndex].position.y - app->enemies[enemyIndex].position.y;
-            const float hitRadius = enemyRadius + 9.0f;
-            if (dx * dx + dy * dy <= hitRadius * hitRadius) {
-                app->enemies.erase(app->enemies.begin() + enemyIndex);
-                app->bullets.erase(app->bullets.begin() + bulletIndex);
-                hit = true;
+    std::vector<bool> bulletGone(app->bullets.size(), false);
+    for (size_t b = 0; b < app->bullets.size(); ++b) {
+        const Bullet& bullet = app->bullets[b];
+
+        // Trees and rocks stop every bullet (cover!) and take 1 damage.
+        for (Obstacle& obstacle : app->obstacles) {
+            if (obstacle.IsStanding() && Distance(bullet.position, obstacle.position) < InfoFor(obstacle.type).radius + 4.0f) {
+                obstacle.hp -= 1;
+                obstacle.hitFlash = hitFlashTime;
+                bulletGone[b] = true;
                 break;
             }
         }
-        if (!hit) {
-            ++bulletIndex;
+        if (bulletGone[b]) continue;
+
+        if (bullet.owner == ownerEnemy) {
+            // Enemy bullets hurt players.
+            for (size_t i = 0; i < app->players.size(); ++i) {
+                Vector2 target;
+                if (PlayerTarget(app, i, target) && Distance(bullet.position, target) < playerHitRadius + 4.0f) {
+                    DamagePlayer(app, i);
+                    bulletGone[b] = true;
+                    break;
+                }
+            }
+        } else {
+            // Player bullets hurt enemies (no friendly fire).
+            for (Enemy& enemy : app->enemies) {
+                if (enemy.hp > 0 && Distance(bullet.position, enemy.position) < enemyRadius + 5.0f) {
+                    enemy.hp -= 1;
+                    enemy.hitFlash = hitFlashTime;
+                    bulletGone[b] = true;
+                    break;
+                }
+            }
+        }
+
+        if (bullet.position.x < -12.0f || bullet.position.x > screenWidth + 12.0f
+            || bullet.position.y < -12.0f || bullet.position.y > screenHeight + 12.0f) {
+            bulletGone[b] = true;
+        }
+    }
+    size_t index = 0;
+    std::erase_if(app->bullets, [&](const Bullet&) { return bulletGone[index++]; });
+    std::erase_if(app->enemies, [](const Enemy& enemy) { return enemy.hp <= 0; });
+}
+
+// Hit flashes fade on every phone (the guest gets them from snapshots).
+void UpdateEffects(AppContext* app, float deltaTime) {
+    for (Obstacle& obstacle : app->obstacles) obstacle.hitFlash = std::max(0.0f, obstacle.hitFlash - deltaTime);
+    for (Enemy& enemy : app->enemies) enemy.hitFlash = std::max(0.0f, enemy.hitFlash - deltaTime);
+}
+
+// ============================================================================
+// Drawing
+// ============================================================================
+void DrawTextureCentered(SDL_Renderer* renderer, SDL_Texture* texture, Vector2 center) {
+    float w = 0.0f, h = 0.0f;
+    SDL_GetTextureSize(texture, &w, &h);
+    const SDL_FRect rect{center.x - w * 0.5f, center.y - h * 0.5f, w, h};
+    SDL_RenderTexture(renderer, texture, nullptr, &rect);
+}
+
+void DrawHealthBar(SDL_Renderer* renderer, Vector2 center, float width, float fraction, Uint8 r, Uint8 g, Uint8 b) {
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 160);
+    DrawFilledRect(renderer, center.x - width * 0.5f - 1.0f, center.y - 1.0f, width + 2.0f, 6.0f);
+    SDL_SetRenderDrawColor(renderer, r, g, b, 255);
+    DrawFilledRect(renderer, center.x - width * 0.5f, center.y, width * std::clamp(fraction, 0.0f, 1.0f), 4.0f);
+}
+
+void DrawTextCentered(SDL_Renderer* renderer, float centerX, float y, const char* text) {
+    const float width = static_cast<float>(std::strlen(text)) * SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE;
+    SDL_RenderDebugText(renderer, centerX - width * 0.5f, y, text);
+}
+
+// Flashing while invulnerable after a hit.
+bool BlinkVisible(const PlayerStatus& status) {
+    return status.invulnerable <= 0.0f || (SDL_GetTicks() / 90) % 2 == 0;
+}
+
+void DrawHearts(SDL_Renderer* renderer, float rightX, float y, const PlayerStatus& status, Uint8 r, Uint8 g, Uint8 b) {
+    constexpr float size = 14.0f, gap = 4.0f;
+    for (int i = 0; i < playerMaxHp; ++i) {
+        const float x = rightX - (playerMaxHp - i) * (size + gap);
+        if (i < status.hp) SDL_SetRenderDrawColor(renderer, r, g, b, 255);
+        else SDL_SetRenderDrawColor(renderer, 60, 60, 70, 200);
+        DrawFilledRect(renderer, x, y, size, size);
+    }
+}
+
+void DrawWorld(AppContext* app) {
+    SDL_Renderer* renderer = app->renderer;
+    const SceneArt& art = app->sceneArt;
+
+    // Background
+    if (art.background) {
+        SDL_RenderTexture(renderer, art.background, nullptr, nullptr);
+    } else {
+        SDL_SetRenderDrawColor(renderer, 38, 52, 32, SDL_ALPHA_OPAQUE);
+        SDL_RenderClear(renderer);
+    }
+
+    // Stumps and rubble of destroyed trees/rocks (flat on the ground)
+    for (const Obstacle& obstacle : app->obstacles) {
+        if (obstacle.IsStanding()) continue;
+        SDL_Texture* debris = InfoFor(obstacle.type).isRock ? art.rubble : art.stump;
+        if (debris) DrawTextureCentered(renderer, debris, obstacle.position);
+    }
+
+    // Standing trees and rocks: darker as they take damage, red flash when hit
+    for (const Obstacle& obstacle : app->obstacles) {
+        if (!obstacle.IsStanding()) continue;
+        const ObstacleInfo& info = InfoFor(obstacle.type);
+        const float health = static_cast<float>(obstacle.hp) / static_cast<float>(info.maxHp);
+        SDL_Texture* texture = art.obstacles[static_cast<size_t>(obstacle.type)];
+        if (texture) {
+            const Uint8 shade = static_cast<Uint8>(255.0f * (0.55f + 0.45f * health));
+            if (obstacle.hitFlash > 0.0f) SDL_SetTextureColorMod(texture, 255, 140, 140);
+            else SDL_SetTextureColorMod(texture, shade, shade, shade);
+            DrawTextureCentered(renderer, texture, obstacle.position);
+            SDL_SetTextureColorMod(texture, 255, 255, 255);
+        } else {
+            if (info.isRock) SDL_SetRenderDrawColor(renderer, 130, 130, 128, 255);
+            else SDL_SetRenderDrawColor(renderer, 40, 90, 50, 255);
+            DrawCircle(renderer, obstacle.position, info.radius);
+        }
+        if (obstacle.hp < info.maxHp) {
+            DrawHealthBar(renderer, {obstacle.position.x, obstacle.position.y - info.radius - 12.0f},
+                          34.0f, health, 230, 200, 90);
         }
     }
 
-    std::erase_if(app->bullets, [](const Bullet& bullet) {
-        return bullet.position.x < -12.0f || bullet.position.x > screenWidth + 12.0f
-            || bullet.position.y < -12.0f || bullet.position.y > screenHeight + 12.0f;
-    });
+    // Bullets: mine yellow, partner's green, enemies' red
+    for (const Bullet& bullet : app->bullets) {
+        if (bullet.owner == ownerEnemy) {
+            SDL_SetRenderDrawColor(renderer, 255, 80, 60, SDL_ALPHA_OPAQUE);
+            DrawCircle(renderer, bullet.position, 5.0f);
+            continue;
+        }
+        if (bullet.owner == MyOwnerId()) SDL_SetRenderDrawColor(renderer, 255, 220, 90, SDL_ALPHA_OPAQUE);
+        else SDL_SetRenderDrawColor(renderer, 150, 240, 160, SDL_ALPHA_OPAQUE);
+        DrawFilledRect(renderer, bullet.position.x - 4.0f, bullet.position.y - 4.0f, 8.0f, 8.0f);
+    }
+
+    // Enemies: animated sprite (red flash when hit), health bar once damaged.
+    // Falls back to the old circle if the enemy sprites aren't loaded.
+    constexpr float enemyDrawWidth = 42.0f;
+    constexpr float enemyDrawHeight = 62.0f;
+    for (const Enemy& enemy : app->enemies) {
+        SDL_Texture* texture = app->enemyFrames[static_cast<size_t>(enemy.facing)][enemy.animationFrame];
+        if (texture) {
+            if (enemy.hitFlash > 0.0f) SDL_SetTextureColorMod(texture, 255, 90, 90);
+            const SDL_FRect rect{enemy.position.x - enemyDrawWidth * 0.5f,
+                                 enemy.position.y - enemyDrawHeight * 0.5f,
+                                 enemyDrawWidth, enemyDrawHeight};
+            SDL_RenderTexture(renderer, texture, nullptr, &rect);
+            SDL_SetTextureColorMod(texture, 255, 255, 255);
+        } else {
+            if (enemy.hitFlash > 0.0f) SDL_SetRenderDrawColor(renderer, 255, 255, 255, SDL_ALPHA_OPAQUE);
+            else SDL_SetRenderDrawColor(renderer, 235, 115, 85, SDL_ALPHA_OPAQUE);
+            DrawCircle(renderer, enemy.position, enemyRadius);
+        }
+        if (enemy.hp < enemyMaxHp) {
+            const float barY = enemy.position.y - (texture ? enemyDrawHeight * 0.5f : enemyRadius) - 8.0f;
+            DrawHealthBar(renderer, {enemy.position.x, barY}, 26.0f,
+                          static_cast<float>(enemy.hp) / enemyMaxHp, 235, 80, 70);
+        }
+    }
+
+    // Me
+    const PlayerStatus& me = app->players[MyOwnerId()];
+    if (!me.IsAlive()) {
+        SDL_SetRenderDrawColor(renderer, 120, 120, 130, 140);
+        DrawFilledRect(renderer, app->player.x - playerSize * 0.5f, app->player.y - playerSize * 0.5f, playerSize, playerSize);
+    } else if (BlinkVisible(me)) {
+        // The four numbered player frames loop while moving; frame 1 is used while idle.
+        SDL_Texture* playerTexture = app->playerFrames[static_cast<size_t>(app->facing)][app->animationFrame];
+        const SDL_FRect playerRect{app->player.x - playerDrawWidth * 0.5f,
+                                   app->player.y - playerDrawHeight * 0.5f,
+                                   playerDrawWidth, playerDrawHeight};
+        if (playerTexture) {
+            SDL_RenderTexture(renderer, playerTexture, nullptr, &playerRect);
+        } else {
+            SDL_SetRenderDrawColor(renderer, 90, 190, 255, SDL_ALPHA_OPAQUE); // no sprite: plain blue square
+            DrawFilledRect(renderer, app->player.x - playerSize * 0.5f,
+                           app->player.y - playerSize * 0.5f, playerSize, playerSize);
+        }
+    }
+
+    // The other phone's player in green
+    const PlayerStatus& partner = app->players[MyOwnerId() == ownerHostPlayer ? ownerGuestPlayer : ownerHostPlayer];
+    if (HasRemotePlayer(app)) {
+        if (!partner.IsAlive()) {
+            SDL_SetRenderDrawColor(renderer, 120, 130, 120, 140);
+            DrawFilledRect(renderer, app->remotePlayer.x - playerSize * 0.5f,
+                           app->remotePlayer.y - playerSize * 0.5f, playerSize, playerSize);
+        } else if (BlinkVisible(partner)) {
+            SDL_SetRenderDrawColor(renderer, 110, 230, 120, SDL_ALPHA_OPAQUE);
+            DrawFilledRect(renderer, app->remotePlayer.x - playerSize * 0.5f,
+                           app->remotePlayer.y - playerSize * 0.5f, playerSize, playerSize);
+            SDL_RenderLine(renderer, app->remotePlayer.x, app->remotePlayer.y,
+                           app->remotePlayer.x + app->remoteAim.x * 25.0f,
+                           app->remotePlayer.y + app->remoteAim.y * 25.0f);
+        }
+    }
+
+    // HUD: my hearts (red) top-right, partner's (green) underneath
+    DrawHearts(renderer, screenWidth - 10.0f, 10.0f, me, 230, 60, 60);
+    if (HasRemotePlayer(app)) {
+        DrawHearts(renderer, screenWidth - 10.0f, 30.0f, partner, 110, 230, 120);
+    }
+    if (!me.IsAlive()) {
+        char text[64];
+        SDL_snprintf(text, sizeof(text), "KNOCKED OUT - back in %d", static_cast<int>(std::ceil(me.respawn)));
+        SDL_SetRenderDrawColor(renderer, 255, 230, 230, 255);
+        DrawTextCentered(renderer, screenWidth * 0.5f, screenHeight * 0.5f - 60.0f, text);
+    }
 }
 
 SDL_AppResult SDL_AppIterate(void* appstate) {
@@ -765,20 +1250,25 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         app->fireTimer = 0.0f;
     }
 
+    const bool iAmAlive = app->players[MyOwnerId()].IsAlive(); // knocked-out players can't move or shoot
+
     const float movementLength = Length(movement);
-    if (movementLength > 0.12f) {
+    if (iAmAlive && movementLength > 0.12f) {
         const Vector2 direction = Normalized(movement);
         app->player.x += direction.x * playerSpeed * deltaTime;
         app->player.y += direction.y * playerSpeed * deltaTime;
         app->aimDirection = direction;
     }
-    UpdatePlayerAnimation(app, movement, deltaTime); // pick facing + walk frame for the sprite
+    UpdatePlayerAnimation(app, iAmAlive ? movement : Vector2{}, deltaTime); // pick facing + walk frame for the sprite
 
     app->player.x = std::clamp(app->player.x, playerSize * 0.5f, screenWidth - playerSize * 0.5f);
     app->player.y = std::clamp(app->player.y, playerSize * 0.5f, screenHeight - playerSize * 0.5f);
+    PushOutOfObstacles(app, app->player, playerHitRadius); // can't walk through trees and rocks
 
     if (app->shootRequested) {
-        if (IsInCharge()) {
+        if (!iAmAlive) {
+            // no shooting while knocked out
+        } else if (IsInCharge()) {
             FireBullet(app, app->player, app->aimDirection, MyOwnerId());
         } else {
             SendFire(app); // the host creates our bullet and it comes back in the next snapshot
@@ -798,6 +1288,8 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             SendSnapshot(app);
         }
     }
+
+    UpdateEffects(app, deltaTime);
     // Animate enemies on both phones; guests use the current direction from the host snapshot.
     for (Enemy& enemy : app->enemies) {
         if (std::abs(enemy.direction.x) > std::abs(enemy.direction.y)) {
@@ -811,53 +1303,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             enemy.animationFrame = (enemy.animationFrame + 1) % 4;
         }
     }
-
-    SDL_SetRenderDrawColor(app->renderer, 20, 24, 35, SDL_ALPHA_OPAQUE);
-    SDL_RenderClear(app->renderer);
-
-    // Draw bullets as small bright squares: mine yellow, the other player's green.
-    for (const Bullet& bullet : app->bullets) {
-        if (bullet.owner == MyOwnerId()) {
-            SDL_SetRenderDrawColor(app->renderer, 255, 220, 90, SDL_ALPHA_OPAQUE);
-        } else {
-            SDL_SetRenderDrawColor(app->renderer, 150, 240, 160, SDL_ALPHA_OPAQUE);
-        }
-        DrawFilledRect(app->renderer, bullet.position.x - 4.0f, bullet.position.y - 4.0f, 8.0f, 8.0f);
-    }
-
-    // Render only the enemy animation; the old red circle is a collision hitbox, not artwork.
-    for (const Enemy& enemy : app->enemies) {
-        const size_t direction = static_cast<size_t>(enemy.facing);
-        SDL_Texture* texture = app->enemyFrames[direction][enemy.animationFrame];
-        if (texture) {
-            constexpr float enemyDrawWidth = 42.0f;
-            constexpr float enemyDrawHeight = 62.0f;
-            const SDL_FRect rect{enemy.position.x - enemyDrawWidth * 0.5f,
-                                 enemy.position.y - enemyDrawHeight * 0.5f,
-                                 enemyDrawWidth, enemyDrawHeight};
-            SDL_RenderTexture(app->renderer, texture, nullptr, &rect);
-        }
-    }
-
-    // The four numbered player frames loop while moving; frame 1 is used while idle.
-    const size_t facingIndex = static_cast<size_t>(app->facing);
-    SDL_Texture* playerTexture = app->playerFrames[facingIndex][app->animationFrame];
-    const SDL_FRect playerRect{app->player.x - playerDrawWidth * 0.5f,
-                               app->player.y - playerDrawHeight * 0.5f,
-                               playerDrawWidth, playerDrawHeight};
-    if (playerTexture) {
-        SDL_RenderTexture(app->renderer, playerTexture, nullptr, &playerRect);
-    }
-
-    // Draw the other phone's player in green.
-    if (HasRemotePlayer(app)) {
-        SDL_SetRenderDrawColor(app->renderer, 110, 230, 120, SDL_ALPHA_OPAQUE);
-        DrawFilledRect(app->renderer, app->remotePlayer.x - playerSize * 0.5f,
-                       app->remotePlayer.y - playerSize * 0.5f, playerSize, playerSize);
-        SDL_RenderLine(app->renderer, app->remotePlayer.x, app->remotePlayer.y,
-                       app->remotePlayer.x + app->remoteAim.x * 25.0f,
-                       app->remotePlayer.y + app->remoteAim.y * 25.0f);
-    }
+    DrawWorld(app);
 
     // USB status in the top-left corner.
     SDL_SetRenderDrawColor(app->renderer, 200, 210, 230, SDL_ALPHA_OPAQUE);
@@ -892,6 +1338,7 @@ void SDL_AppQuit(void* appstate, SDL_AppResult) {
             MIX_DestroyAudio(app->music);
         }
         MIX_Quit();
+        FreeSceneArt(app->sceneArt);
         DestroySpriteFrames(app->playerFrames);
         DestroySpriteFrames(app->enemyFrames);
         SDL_DestroyRenderer(app->renderer);

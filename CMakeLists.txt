@@ -168,6 +168,8 @@ else()
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_LIST_DIR}/starter/assets/music.mp3" "${MOBILE_ASSETS_DIR}/music.mp3"
             # Player sprites: player_tiles/ (repo root) -> into the Android app
             COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_LIST_DIR}/player_tiles" "${MOBILE_ASSETS_DIR}/player_tiles"
+            # Maps: scenes/ (repo root, one folder per scene) -> into the Android app
+            COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_LIST_DIR}/scenes" "${MOBILE_ASSETS_DIR}/scenes"
         )
     endif()
 endif()
