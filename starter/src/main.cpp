@@ -28,6 +28,7 @@ constexpr int shotgunPelletCount = 5;
 constexpr float shotgunSpreadRadians = 0.62f;
 constexpr float stickRadius = 62.0f;
 constexpr float stickDeadZone = 8.0f;
+constexpr float aimTapRadius = 36.0f;
 constexpr float enemyRadius = 16.0f;
 constexpr float fireInterval = 0.22f;
 constexpr float playerAnimationFrameTime = 0.12f;
@@ -36,6 +37,12 @@ constexpr float playerDrawHeight = 68.0f;
 constexpr int enemiesPerWave = 3;
 constexpr int totalEnemiesLevel1 = 12;   // 4 waves of 3
 constexpr float timeBetweenWaves = 2.0f; // pause after a wave is cleared
+constexpr float shotgunPowerUpDuration = 5.0f;
+constexpr float uziPowerUpDuration = 3.0f;
+constexpr float uziBurstInterval = 0.10f;
+constexpr float uziRotationSpeed = 12.0f;
+constexpr int uziBulletsPerBurst = 3;
+constexpr float uziFanRadians = 0.32f;
 
 enum class Facing : size_t {
     Down,
@@ -60,6 +67,8 @@ Vector2 Normalized(Vector2 value) {
 float Length(Vector2 value) {
     return std::sqrt(value.x * value.x + value.y * value.y);
 }
+
+float Distance(Vector2 a, Vector2 b);
 
 // ---- Combat tuning (change these freely) ----
 constexpr int playerMaxHp = 5;
@@ -104,6 +113,18 @@ struct Enemy {
     float animationTimer = 0.0f;
 };
 
+enum class PowerUpType : uint8_t { none, health, shotgun, uzi };
+
+struct Pickup {
+    Vector2 position;
+    PowerUpType type = PowerUpType::health;
+};
+
+float PowerUpDuration(PowerUpType type) {
+    return type == PowerUpType::shotgun ? shotgunPowerUpDuration
+         : type == PowerUpType::uzi ? uziPowerUpDuration : 0.0f;
+}
+
 // Hit points, invulnerability and respawn for one player. Index 0 = host player, 1 = guest player.
 struct PlayerStatus {
     int hp = playerMaxHp;
@@ -113,6 +134,11 @@ struct PlayerStatus {
     bool ammoReloading = false;
     float ammoReloadDelayLeft = 0.0f;
     float ammoRegenTimer = 0.0f;
+    PowerUpType heldPowerUp = PowerUpType::none;
+    PowerUpType activePowerUp = PowerUpType::none;
+    float activePowerUpTimer = 0.0f;
+    float uziFireTimer = 0.0f;
+    float uziAngle = 0.0f;
     bool IsAlive() const { return hp > 0; }
 };
 
@@ -192,6 +218,7 @@ constexpr int stageCount = static_cast<int>(stageInfo.size());
 // Title screen buttons (in 960x640 game coordinates)
 constexpr SDL_FRect startButton{360.0f, 470.0f, 240.0f, 64.0f};
 constexpr SDL_FRect swapSkinsButton{380.0f, 395.0f, 200.0f, 44.0f};
+constexpr SDL_FRect powerUpButton{screenWidth - 210.0f, screenHeight - 275.0f, 195.0f, 58.0f};
 
 struct AppContext {
     SDL_Window* window = nullptr;
@@ -203,6 +230,7 @@ struct AppContext {
     SDL_Texture* rifleTexture = nullptr;
     SDL_Texture* shotgunTexture = nullptr;
     SDL_Texture* pistolTexture = nullptr;
+    SDL_Texture* uziTexture = nullptr;
     Facing facing = Facing::Down;
     size_t animationFrame = 0;
     float animationTimer = 0.0f;
@@ -212,6 +240,7 @@ struct AppContext {
     Vector2 aimStickInput{};
     std::vector<Bullet> bullets;
     std::vector<Enemy> enemies;
+    std::vector<Pickup> pickups;
     std::vector<Obstacle> obstacles;
     std::array<PlayerStatus, 2> players{}; // [0] host player, [1] guest player
     SceneArt sceneArt;
@@ -390,15 +419,17 @@ enum MessageType : uint8_t {
     messageFire = 2,
     messageSnapshot = 3,
     messageHello = 4,    // "I'm running protocol version N" - sent every second
+    messageUsePowerUp = 5,
 };
 
 // Bump this whenever any message layout changes, so mismatched builds are spotted on screen.
-constexpr uint8_t protocolVersion = 5;
+constexpr uint8_t protocolVersion = 6;
 constexpr uint8_t messageMarker = 0xA5;
 constexpr size_t maxMessageLength = 32768;
 
 constexpr size_t maxSnapshotBullets = 500;
 constexpr size_t maxSnapshotEnemies = 200;
+constexpr size_t maxSnapshotPickups = 100;
 
 // Packs numbers into bytes.
 struct MessageWriter {
@@ -481,6 +512,36 @@ void SendFire(const AppContext* app) {
     SendMessage(messageFire, w);
 }
 
+bool ActivatePowerUp(AppContext* app, uint8_t owner) {
+    PlayerStatus& status = app->players[owner];
+    if (status.heldPowerUp == PowerUpType::none || status.activePowerUp != PowerUpType::none
+        || !status.IsAlive()) return false;
+    status.activePowerUp = status.heldPowerUp;
+    status.heldPowerUp = PowerUpType::none;
+    status.activePowerUpTimer = PowerUpDuration(status.activePowerUp);
+    status.uziFireTimer = 0.0f;
+    return true;
+}
+
+void RequestPowerUpUse(AppContext* app) {
+    const uint8_t owner = MyOwnerId();
+    PlayerStatus& status = app->players[owner];
+    if (app->phase != GamePhase::Playing || !status.IsAlive()
+        || status.heldPowerUp == PowerUpType::none || status.activePowerUp != PowerUpType::none) return;
+    if (IsInCharge()) {
+        ActivatePowerUp(app, owner);
+        return;
+    }
+
+    const PowerUpType type = status.heldPowerUp;
+    status.heldPowerUp = PowerUpType::none;
+    status.activePowerUp = type; // respond immediately; host snapshots remain authoritative
+    status.activePowerUpTimer = PowerUpDuration(type);
+    status.uziFireTimer = 0.0f;
+    MessageWriter w;
+    SendMessage(messageUsePowerUp, w);
+}
+
 void SendSnapshot(const AppContext* app) {
     MessageWriter w;
     // Game flow
@@ -498,6 +559,10 @@ void SendSnapshot(const AppContext* app) {
         w.U8(status.ammoReloading ? 1 : 0);
         w.U16(static_cast<uint16_t>(std::clamp(status.ammoReloadDelayLeft, 0.0f, ammoReloadDelay) * 1000.0f));
         w.U16(static_cast<uint16_t>(std::clamp(status.ammoRegenTimer, 0.0f, ammoRegenInterval) * 1000.0f));
+        w.U8(static_cast<uint8_t>(status.heldPowerUp));
+        w.U8(static_cast<uint8_t>(status.activePowerUp));
+        w.U16(static_cast<uint16_t>(std::clamp(status.activePowerUpTimer, 0.0f, shotgunPowerUpDuration) * 1000.0f));
+        w.U16(static_cast<uint16_t>(std::clamp(status.uziAngle, 0.0f, 6.2831853f) * 1000.0f));
     }
     // Trees and rocks
     w.U16(static_cast<uint16_t>(app->obstacles.size()));
@@ -523,6 +588,12 @@ void SendSnapshot(const AppContext* app) {
         w.Vec(app->bullets[i].direction);
         w.U8(app->bullets[i].owner);
         w.U8(static_cast<uint8_t>(std::clamp(app->bullets[i].damage, 1, 255)));
+    }
+    const size_t pickupCount = std::min(app->pickups.size(), maxSnapshotPickups);
+    w.U16(static_cast<uint16_t>(pickupCount));
+    for (size_t i = 0; i < pickupCount; ++i) {
+        w.Vec(app->pickups[i].position);
+        w.U8(static_cast<uint8_t>(app->pickups[i].type));
     }
     SendMessage(messageSnapshot, w);
 }
@@ -556,11 +627,17 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
     } else if (type == messageHello) {
         const uint8_t version = r.U8();
         if (r.ok) app->otherProtocol = version;
+    } else if (type == messageUsePowerUp && IsInCharge()) {
+        ActivatePowerUp(app, ownerGuestPlayer);
     } else if (type == messageFire && IsInCharge()) {
         // The guest pressed shoot: the host creates the bullet.
         const Vector2 position = r.Vec();
         const Vector2 aim = r.Vec();
-        if (r.ok && ConsumeAmmo(app, ownerGuestPlayer)) {
+        PlayerStatus& guest = app->players[ownerGuestPlayer];
+        if (r.ok && guest.activePowerUp == PowerUpType::shotgun) {
+            FireShotgunBurst(app, position, aim, ownerGuestPlayer);
+        } else if (r.ok && guest.activePowerUp != PowerUpType::uzi
+                   && ConsumeAmmo(app, ownerGuestPlayer)) {
             FirePlayerWeapon(app, position, aim, ownerGuestPlayer);
         }
     } else if (type == messageSnapshot && !IsInCharge()) {
@@ -582,6 +659,15 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
             status.ammoReloading = r.U8() != 0;
             status.ammoReloadDelayLeft = r.U16() / 1000.0f;
             status.ammoRegenTimer = r.U16() / 1000.0f;
+            const uint8_t held = r.U8();
+            const uint8_t active = r.U8();
+            status.heldPowerUp = held <= static_cast<uint8_t>(PowerUpType::uzi)
+                ? static_cast<PowerUpType>(held) : PowerUpType::none;
+            status.activePowerUp = active == static_cast<uint8_t>(PowerUpType::shotgun)
+                    || active == static_cast<uint8_t>(PowerUpType::uzi)
+                ? static_cast<PowerUpType>(active) : PowerUpType::none;
+            status.activePowerUpTimer = r.U16() / 1000.0f;
+            status.uziAngle = r.U16() / 1000.0f;
         }
         std::vector<Obstacle> obstacles(r.U16());
         for (Obstacle& obstacle : obstacles) {
@@ -606,6 +692,14 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
             bullet.owner = r.U8();
             bullet.damage = std::max<int>(r.U8(), 1);
         }
+        std::vector<Pickup> pickups(r.U16());
+        for (Pickup& pickup : pickups) {
+            pickup.position = r.Vec();
+            const uint8_t type = r.U8();
+            pickup.type = type >= static_cast<uint8_t>(PowerUpType::health)
+                    && type <= static_cast<uint8_t>(PowerUpType::uzi)
+                ? static_cast<PowerUpType>(type) : PowerUpType::health;
+        }
         if (r.ok && phase <= static_cast<uint8_t>(GamePhase::Victory) && stage < stageCount) {
             const GamePhase newPhase = static_cast<GamePhase>(phase);
             // Host started the game or moved to the next stage: set up that stage here too
@@ -623,6 +717,7 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
             app->obstacles = std::move(obstacles);
             app->enemies = std::move(enemies);
             app->bullets = std::move(bullets);
+            app->pickups = std::move(pickups);
             app->countSnapshot++;
         } else {
             app->countRejected++; // wrong layout: usually the other phone has a different build
@@ -653,7 +748,7 @@ void ProcessIncomingMessages(AppContext* app) {
         const uint8_t marker = buffer[offset];
         const uint8_t type = buffer[offset + 1];
         const size_t length = buffer[offset + 2] | (buffer[offset + 3] << 8);
-        if (marker != messageMarker || type < messagePlayer || type > messageHello || length > maxMessageLength) {
+        if (marker != messageMarker || type < messagePlayer || type > messageUsePowerUp || length > maxMessageLength) {
             ++offset;
             app->countBad++;
             continue;
@@ -865,7 +960,7 @@ void UpdateAimStick(AppContext* app, float x, float y) {
                               offset.y / distance * (clampedDistance / stickRadius)};
         app->aimDirection = Normalized(offset);
     }
-    if (distance > 20.0f) {
+    if (distance > aimTapRadius) {
         app->aimTapCandidate = false;
     }
 }
@@ -1121,6 +1216,15 @@ void SpawnEnemy(AppContext* app) {
     app->enemies.push_back(enemy);
 }
 
+void TrySpawnEnemyDrop(AppContext* app, Vector2 position) {
+    const int roll = std::uniform_int_distribution<int>(1, 100)(app->randomEngine);
+    PowerUpType type = PowerUpType::none;
+    if (roll <= 15) type = PowerUpType::health;
+    else if (roll <= 20) type = PowerUpType::shotgun;
+    else if (roll <= 25) type = PowerUpType::uzi;
+    if (type != PowerUpType::none) app->pickups.push_back({position, type});
+}
+
 // ============================================================================
 // Combat
 // ============================================================================
@@ -1147,6 +1251,61 @@ bool PlayerTarget(const AppContext* app, size_t index, Vector2& position) {
         return true;
     }
     return false;
+}
+
+void CollectPickups(AppContext* app) {
+    for (auto pickup = app->pickups.begin(); pickup != app->pickups.end();) {
+        bool collected = false;
+        for (size_t owner = 0; owner < app->players.size(); ++owner) {
+            Vector2 playerPosition;
+            if (!PlayerTarget(app, owner, playerPosition)
+                || Distance(pickup->position, playerPosition) > playerHitRadius + 14.0f) continue;
+
+            PlayerStatus& status = app->players[owner];
+            if (pickup->type == PowerUpType::health) {
+                status.hp = playerMaxHp;
+                status.respawn = 0.0f;
+                collected = true;
+            } else if (status.heldPowerUp == PowerUpType::none) {
+                status.heldPowerUp = pickup->type;
+                collected = true;
+            }
+            if (collected) break;
+        }
+        if (collected) pickup = app->pickups.erase(pickup);
+        else ++pickup;
+    }
+}
+
+void UpdateActivePowerUps(AppContext* app, float deltaTime) {
+    for (size_t owner = 0; owner < app->players.size(); ++owner) {
+        PlayerStatus& status = app->players[owner];
+        if (status.activePowerUp == PowerUpType::none) continue;
+
+        status.activePowerUpTimer = std::max(0.0f, status.activePowerUpTimer - deltaTime);
+        if (status.activePowerUpTimer <= 0.0f) {
+            status.activePowerUp = PowerUpType::none;
+            status.uziFireTimer = 0.0f;
+            continue;
+        }
+        if (status.activePowerUp != PowerUpType::uzi) continue;
+
+        Vector2 position;
+        if (!PlayerTarget(app, owner, position)) continue;
+        constexpr float tau = 6.2831853f;
+        status.uziAngle = std::fmod(status.uziAngle + uziRotationSpeed * deltaTime, tau);
+        status.uziFireTimer -= deltaTime;
+        while (status.uziFireTimer <= 0.0f && status.activePowerUpTimer > 0.0f) {
+            for (int bullet = 0; bullet < uziBulletsPerBurst; ++bullet) {
+                const float offset = (static_cast<float>(bullet) - (uziBulletsPerBurst - 1) * 0.5f)
+                                   * uziFanRadians;
+                const float angle = status.uziAngle + offset;
+                FireBullet(app, position, {std::cos(angle), std::sin(angle)},
+                           static_cast<uint8_t>(owner));
+            }
+            status.uziFireTimer += uziBurstInterval;
+        }
+    }
 }
 
 void EnemyShoot(AppContext* app, const Enemy& enemy) {
@@ -1187,10 +1346,12 @@ void SetupStage(AppContext* app, int stage) {
     BuildLevel(app, app->stage);
     app->enemies.clear();
     app->bullets.clear();
+    app->pickups.clear();
     app->enemiesSpawned = 0;
     app->enemiesLeft = stageInfo[app->stage].totalEnemies;
     app->waveTimer = 0.0f;
     app->players = {}; // everyone back on full health for the new stage
+    ResetAmmoForSelectedSkins(app);
     app->player = {entryX, StartPosition(app->stage, MyOwnerId()).y}; // they run in during the intro
     app->aimDirection = {1.0f, 0.0f};
     app->phase = GamePhase::Playing;
@@ -1288,6 +1449,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
     app->rifleTexture = LoadWeaponTexture(app->renderer, "weapons/rifle.png");
     app->shotgunTexture = LoadWeaponTexture(app->renderer, "weapons/shotgun.png");
     app->pistolTexture = LoadWeaponTexture(app->renderer, "weapons/pistol.png");
+    app->uziTexture = LoadWeaponTexture(app->renderer, "weapons/uzi.png");
 
     // Kaniksu National Forest art (all stages), plus the cabin floor/walls for stage 3.
     // The game opens on the title screen, with the stage 1 forest behind it.
@@ -1349,6 +1511,9 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
         if (event->key.key == SDLK_ESCAPE) {
             return SDL_APP_SUCCESS;
         }
+        if (!event->key.repeat && event->key.key == SDLK_E) {
+            RequestPowerUpUse(app);
+        }
         if (!event->key.repeat && event->key.key == SDLK_SPACE) {
             app->shootHeld = true;
         }
@@ -1364,13 +1529,15 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
         if (event->button.button == SDL_BUTTON_LEFT) {
             const float x = event->button.x;
             const float y = event->button.y;
-            if (IsInsideCircle(x, y, StickCenter(), stickRadius + 20.0f)) {
+            if (InsideRect(x, y, powerUpButton)) {
+                RequestPowerUpUse(app);
+            } else if (IsInsideCircle(x, y, StickCenter(), stickRadius + 20.0f)) {
                 app->draggingStick = true;
                 UpdateStick(app, x, y);
             } else if (IsInsideCircle(x, y, AimStickCenter(), stickRadius + 20.0f)
                        && !app->draggingAimStick) {
                 app->draggingAimStick = true;
-                app->aimTapCandidate = IsInsideCircle(x, y, AimStickCenter(), 20.0f);
+                app->aimTapCandidate = IsInsideCircle(x, y, AimStickCenter(), aimTapRadius);
                 UpdateAimStick(app, x, y);
             }
         }
@@ -1403,7 +1570,9 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
     case SDL_EVENT_FINGER_DOWN: {
         const float x = event->tfinger.x; // already in game coordinates (converted above)
         const float y = event->tfinger.y;
-        if (IsInsideCircle(x, y, StickCenter(), stickRadius + 24.0f) && !app->hasStickFinger) {
+        if (InsideRect(x, y, powerUpButton)) {
+            RequestPowerUpUse(app);
+        } else if (IsInsideCircle(x, y, StickCenter(), stickRadius + 24.0f) && !app->hasStickFinger) {
             app->hasStickFinger = true;
             app->stickFinger = event->tfinger.fingerID;
             app->draggingStick = true;
@@ -1412,7 +1581,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
                    && !app->hasAimFinger) {
             app->hasAimFinger = true;
             app->aimFinger = event->tfinger.fingerID;
-            app->aimTapCandidate = IsInsideCircle(x, y, AimStickCenter(), 20.0f);
+            app->aimTapCandidate = IsInsideCircle(x, y, AimStickCenter(), aimTapRadius);
             UpdateAimStick(app, x, y);
             app->draggingAimStick = true;
         }
@@ -1493,6 +1662,7 @@ void UpdateWorld(AppContext* app, float deltaTime) {
             }
         }
     }
+    UpdateActivePowerUps(app, deltaTime);
 
     // ---- Enemies: spawn, wander, bounce off trees/rocks, shoot ----
 
@@ -1595,6 +1765,7 @@ void UpdateWorld(AppContext* app, float deltaTime) {
                 if (enemy.hp > 0 && Distance(bullet.position, enemy.position) < enemyRadius + 5.0f) {
                     enemy.hp -= bullet.damage;
                     enemy.hitFlash = hitFlashTime;
+                    if (enemy.hp <= 0) TrySpawnEnemyDrop(app, enemy.position);
                     bulletGone[b] = true;
                     break;
                 }
@@ -1609,6 +1780,7 @@ void UpdateWorld(AppContext* app, float deltaTime) {
     size_t index = 0;
     std::erase_if(app->bullets, [&](const Bullet&) { return bulletGone[index++]; });
     std::erase_if(app->enemies, [](const Enemy& enemy) { return enemy.hp <= 0; });
+    CollectPickups(app);
 }
 
 // Hit flashes fade on every phone (the guest gets them from snapshots).
@@ -1679,10 +1851,78 @@ void DrawAmmoIndicator(SDL_Renderer* renderer, float centerX, float y, const Pla
     DrawTextCentered(renderer, centerX, y, text);
 }
 
+const char* PowerUpLabel(PowerUpType type) {
+    switch (type) {
+    case PowerUpType::shotgun: return "SHOTGUN";
+    case PowerUpType::uzi: return "UZI";
+    default: return "";
+    }
+}
+
+void DrawPowerUpButton(SDL_Renderer* renderer, const PlayerStatus& status) {
+    if (status.heldPowerUp == PowerUpType::none) return;
+    const bool waitingForActivePowerUp = status.activePowerUp != PowerUpType::none;
+    if (waitingForActivePowerUp) SDL_SetRenderDrawColor(renderer, 74, 79, 86, 245);
+    else if (status.heldPowerUp == PowerUpType::shotgun) SDL_SetRenderDrawColor(renderer, 174, 91, 44, 245);
+    else SDL_SetRenderDrawColor(renderer, 42, 126, 150, 245);
+    SDL_RenderFillRect(renderer, &powerUpButton);
+    SDL_SetRenderDrawColor(renderer, 255, 230, 165, 255);
+    SDL_RenderRect(renderer, &powerUpButton);
+    char label[40];
+    SDL_snprintf(label, sizeof(label), "%s %s", waitingForActivePowerUp ? "WAIT" : "USE",
+                 PowerUpLabel(status.heldPowerUp));
+    DrawTextCentered(renderer, powerUpButton.x + powerUpButton.w * 0.5f, powerUpButton.y + 20.0f, label);
+    DrawTextCentered(renderer, powerUpButton.x + powerUpButton.w * 0.5f, powerUpButton.y + 36.0f,
+                     waitingForActivePowerUp ? "POWER ACTIVE" : "TAP / E");
+}
+
+void DrawPickup(SDL_Renderer* renderer, const Pickup& pickup) {
+    if (pickup.type == PowerUpType::health) {
+        SDL_SetRenderDrawColor(renderer, 180, 45, 62, 255);
+        DrawCircle(renderer, pickup.position, 16.0f);
+        SDL_SetRenderDrawColor(renderer, 255, 240, 230, 255);
+        DrawFilledRect(renderer, pickup.position.x - 3.0f, pickup.position.y - 9.0f, 6.0f, 18.0f);
+        DrawFilledRect(renderer, pickup.position.x - 9.0f, pickup.position.y - 3.0f, 18.0f, 6.0f);
+    } else {
+        const bool shotgun = pickup.type == PowerUpType::shotgun;
+        if (shotgun) SDL_SetRenderDrawColor(renderer, 206, 127, 52, 255);
+        else SDL_SetRenderDrawColor(renderer, 38, 151, 174, 255);
+        DrawFilledRect(renderer, pickup.position.x - 19.0f, pickup.position.y - 13.0f, 38.0f, 26.0f);
+        SDL_SetRenderDrawColor(renderer, 255, 250, 225, 255);
+        const SDL_FRect box{pickup.position.x - 19.0f, pickup.position.y - 13.0f, 38.0f, 26.0f};
+        SDL_RenderRect(renderer, &box);
+        DrawTextCentered(renderer, pickup.position.x, pickup.position.y - 4.0f, shotgun ? "SG" : "UZI");
+    }
+}
+
+void DrawPlayerSprite(SDL_Renderer* renderer, SDL_Texture* texture, const SDL_FRect& rect,
+                      const PlayerStatus& status) {
+    if (status.activePowerUp != PowerUpType::uzi) {
+        SDL_RenderTexture(renderer, texture, nullptr, &rect);
+        return;
+    }
+    const SDL_FPoint center{rect.w * 0.5f, rect.h * 0.5f};
+    const double angle = status.uziAngle * 180.0 / 3.14159265358979323846;
+    SDL_RenderTextureRotated(renderer, texture, nullptr, &rect, angle, &center, SDL_FLIP_NONE);
+}
+
 // Host player always uses the "player" sprites, guest player the "player2" sprites, on both screens.
 const std::array<std::array<SDL_Texture*, 4>, 4>& FramesFor(const AppContext* app, uint8_t owner) {
     const uint8_t skin = owner == ownerHostPlayer ? app->hostSkin : static_cast<uint8_t>(1 - app->hostSkin);
     return skin == 0 ? app->playerFrames : app->player2Frames;
+}
+
+SDL_Texture* WeaponTextureFor(const AppContext* app, uint8_t owner, const PlayerStatus& status) {
+    if (status.activePowerUp == PowerUpType::shotgun) return app->shotgunTexture;
+    if (status.activePowerUp == PowerUpType::uzi) return app->uziTexture;
+    return SkinForOwner(app, owner) == 1 ? app->pistolTexture : app->rifleTexture;
+}
+
+Vector2 WeaponAimFor(const PlayerStatus& status, Vector2 aim) {
+    if (status.activePowerUp == PowerUpType::uzi) {
+        return {std::cos(status.uziAngle), std::sin(status.uziAngle)};
+    }
+    return aim;
 }
 
 void DrawWorld(AppContext* app) {
@@ -1760,6 +2000,9 @@ void DrawWorld(AppContext* app) {
         }
     }
 
+    // Dropped pickups sit on the floor and are collected by walking over them.
+    for (const Pickup& pickup : app->pickups) DrawPickup(renderer, pickup);
+
     // Bullets: mine yellow, partner's green, enemies' red
     for (const Bullet& bullet : app->bullets) {
         if (bullet.owner == ownerEnemy) {
@@ -1809,7 +2052,7 @@ void DrawWorld(AppContext* app) {
                                    app->player.y - playerDrawHeight * 0.5f,
                                    playerDrawWidth, playerDrawHeight};
         if (playerTexture) {
-            SDL_RenderTexture(renderer, playerTexture, nullptr, &playerRect);
+            DrawPlayerSprite(renderer, playerTexture, playerRect, me);
         } else {
             SDL_SetRenderDrawColor(renderer, 90, 190, 255, SDL_ALPHA_OPAQUE); // no sprite: plain blue square
             DrawFilledRect(renderer, app->player.x - playerSize * 0.5f,
@@ -1817,9 +2060,8 @@ void DrawWorld(AppContext* app) {
         }
     }
     if (me.IsAlive() && BlinkVisible(me)) {
-        const bool hasPlayer2Skin = SkinForOwner(app, MyOwnerId()) == 1;
-        DrawWeapon(renderer, hasPlayer2Skin ? app->pistolTexture : app->rifleTexture,
-                   app->player, app->aimDirection);
+        DrawWeapon(renderer, WeaponTextureFor(app, MyOwnerId(), me), app->player,
+                   WeaponAimFor(me, app->aimDirection));
     }
 
     // The other phone's player (their own sprite set; green square if sprites are missing)
@@ -1843,7 +2085,7 @@ void DrawWorld(AppContext* app) {
             }
         } else if (BlinkVisible(partner)) {
             if (texture) {
-                SDL_RenderTexture(renderer, texture, nullptr, &rect);
+                DrawPlayerSprite(renderer, texture, rect, partner);
             } else {
                 SDL_SetRenderDrawColor(renderer, 110, 230, 120, SDL_ALPHA_OPAQUE);
                 DrawFilledRect(renderer, app->remotePlayer.x - playerSize * 0.5f,
@@ -1851,9 +2093,8 @@ void DrawWorld(AppContext* app) {
             }
         }
         if (partner.IsAlive() && BlinkVisible(partner)) {
-            const bool hasPlayer2Skin = SkinForOwner(app, partnerId) == 1;
-            DrawWeapon(renderer, hasPlayer2Skin ? app->pistolTexture : app->rifleTexture,
-                       app->remotePlayer, app->remoteAim);
+            DrawWeapon(renderer, WeaponTextureFor(app, partnerId, partner), app->remotePlayer,
+                       WeaponAimFor(partner, app->remoteAim));
         }
     }
     
@@ -2075,11 +2316,16 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     if (app->shootRequested) {
         if (!iAmAlive) {
             // no shooting while knocked out
-        } else if (ConsumeAmmo(app, MyOwnerId())) {
-            if (IsInCharge()) {
-                FirePlayerWeapon(app, app->player, app->aimDirection, MyOwnerId());
-            } else {
-                SendFire(app); // the host creates our bullet and it comes back in the next snapshot
+        } else {
+            const PlayerStatus& status = app->players[MyOwnerId()];
+            if (status.activePowerUp == PowerUpType::uzi) {
+                // Uzi power-up sprays automatically while it is active.
+            } else if (status.activePowerUp == PowerUpType::shotgun) {
+                if (IsInCharge()) FireShotgunBurst(app, app->player, app->aimDirection, MyOwnerId());
+                else SendFire(app);
+            } else if (ConsumeAmmo(app, MyOwnerId())) {
+                if (IsInCharge()) FirePlayerWeapon(app, app->player, app->aimDirection, MyOwnerId());
+                else SendFire(app); // the host creates our bullet and it comes back in the next snapshot
             }
         }
         app->shootRequested = false;
@@ -2163,6 +2409,8 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     DrawTextCentered(app->renderer, aimCenter.x, aimCenter.y + stickRadius + 10.0f,
                      "AIM / FIRE - CENTER: AUTO-AIM");
 
+    DrawPowerUpButton(app->renderer, app->players[MyOwnerId()]);
+
     SDL_RenderPresent(app->renderer);
     return SDL_APP_CONTINUE;
 }
@@ -2187,6 +2435,7 @@ void SDL_AppQuit(void* appstate, SDL_AppResult) {
         if (app->rifleTexture) SDL_DestroyTexture(app->rifleTexture);
         if (app->shotgunTexture) SDL_DestroyTexture(app->shotgunTexture);
         if (app->pistolTexture) SDL_DestroyTexture(app->pistolTexture);
+        if (app->uziTexture) SDL_DestroyTexture(app->uziTexture);
         SDL_DestroyRenderer(app->renderer);
         SDL_DestroyWindow(app->window);
         delete app;
