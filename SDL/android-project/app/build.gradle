@@ -1,30 +1,37 @@
-plugins {
-     id 'com.android.application'
+def buildAsLibrary = project.hasProperty('BUILD_AS_LIBRARY');
+def buildAsApplication = !buildAsLibrary
+if (buildAsApplication) {
+    apply plugin: 'com.android.application'
+}
+else {
+    apply plugin: 'com.android.library'
 }
 
-def buildWithCMake = project.hasProperty('BUILD_WITH_CMAKE');
-
 android {
-    namespace = "org.libsdl.app"
     compileSdkVersion 35
-    ndkVersion = "28.2.13676358"
+    ndkVersion "28.2.13676358"   // the NDK installed on our laptop
+    if (buildAsApplication) {
+        namespace "org.libsdl.app"
+    }
     defaultConfig {
         minSdkVersion 21
         targetSdkVersion 35
         versionCode 1
         versionName "1.0"
         externalNativeBuild {
-            ndkBuild {
-                arguments "APP_PLATFORM=android-21"
-                // abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'
-                abiFilters 'arm64-v8a'
-            }
             cmake {
-                arguments "-DANDROID_PLATFORM=android-21", "-DANDROID_STL=c++_static"
+                arguments "-DANDROID_APP_PLATFORM=android-16", "-DANDROID_STL=c++_static", "-DCMAKE_VERBOSE_MAKEFILE=ON", "-DMOBILE_ASSETS_DIR=${System.getProperty("user.dir")}/app/src/main/assets"
                 // abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'
-                abiFilters 'arm64-v8a'
+                abiFilters 'arm64-v8a'   // both our phones are arm64: builds ~4x faster
             }
         }
+    }
+
+    // Our Android code lives in the repo's android/ folder (SDL/ is a submodule, so we don't edit it).
+    sourceSets.main {
+        manifest.srcFile '../../../android/AndroidManifest.xml'
+        java.srcDirs += '../../../android/java'
+        res.srcDirs += '../../../android/res'
     }
     buildTypes {
         release {
@@ -34,27 +41,37 @@ android {
     }
     applicationVariants.all { variant ->
         tasks["merge${variant.name.capitalize()}Assets"]
-            .dependsOn("externalNativeBuild${variant.name.capitalize()}")
+                .dependsOn("externalNativeBuild${variant.name.capitalize()}")
     }
     if (!project.hasProperty('EXCLUDE_NATIVE_LIBS')) {
         sourceSets.main {
             jniLibs.srcDir 'libs'
         }
         externalNativeBuild {
-            if (buildWithCMake) {
-                cmake {
-                    path 'jni/CMakeLists.txt'
-                }
-            } else {
-                ndkBuild {
-                    path 'jni/Android.mk'
-                }
+            // ndkBuild {
+            //     path 'jni/Android.mk'
+            // }
+            cmake {
+                path "../../../CMakeLists.txt"
+                version "3.22.1"
             }
         }
 
     }
-    lint {
-        abortOnError = false
+    lintOptions {
+        abortOnError false
+    }
+
+    if (buildAsLibrary) {
+        libraryVariants.all { variant ->
+            variant.outputs.each { output ->
+                def outputFile = output.outputFile
+                if (outputFile != null && outputFile.name.endsWith(".aar")) {
+                    def fileName = "org.libsdl.app.aar";
+                    output.outputFile = new File(outputFile.parent, fileName);
+                }
+            }
+        }
     }
 }
 

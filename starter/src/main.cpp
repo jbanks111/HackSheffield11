@@ -4,8 +4,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <random>
 #include <vector>
+
+#include "usb_link.h"
 
 namespace {
 constexpr int screenWidth = 960;
@@ -69,7 +72,53 @@ struct AppContext {
     bool shootHeld = false;
     bool shootRequested = false;
     bool gamepadShootWasDown = false;
+
+    // The other phone's player (received over USB)
+    Vector2 remotePlayer{};
+    Vector2 remoteAim{1.0f, 0.0f};
+    Uint64 lastRemoteTime = 0;
+    std::vector<uint8_t> receiveBuffer;
 };
+
+// ---- USB messages ----
+// One message type for now: 'P' + my x, y, aimX, aimY (4 floats) = 17 bytes.
+constexpr uint8_t playerMessageType = 'P';
+constexpr size_t playerMessageSize = 1 + 4 * sizeof(float);
+
+void SendMyPlayer(const AppContext* app) {
+    uint8_t message[playerMessageSize];
+    const float values[4] = {app->player.x, app->player.y, app->aimDirection.x, app->aimDirection.y};
+    message[0] = playerMessageType;
+    std::memcpy(message + 1, values, sizeof(values));
+    usb::send(message, sizeof(message));
+}
+
+void ReceiveRemotePlayer(AppContext* app) {
+    std::vector<uint8_t> incoming = usb::takeIncoming();
+    app->receiveBuffer.insert(app->receiveBuffer.end(), incoming.begin(), incoming.end());
+
+    // USB can split or merge messages, so collect bytes and pull out whole messages.
+    size_t offset = 0;
+    while (app->receiveBuffer.size() - offset >= playerMessageSize) {
+        if (app->receiveBuffer[offset] != playerMessageType) {
+            ++offset; // not the start of a message: skip a byte to resync
+            continue;
+        }
+        float values[4];
+        std::memcpy(values, app->receiveBuffer.data() + offset + 1, sizeof(values));
+        app->remotePlayer = {values[0], values[1]};
+        app->remoteAim = {values[2], values[3]};
+        app->lastRemoteTime = SDL_GetTicks();
+        offset += playerMessageSize;
+    }
+    app->receiveBuffer.erase(app->receiveBuffer.begin(), app->receiveBuffer.begin() + offset);
+}
+
+bool HasRemotePlayer(const AppContext* app) {
+    // Show the other player only while messages are actually arriving.
+    return usb::isConnected() && app->lastRemoteTime != 0
+        && SDL_GetTicks() - app->lastRemoteTime < 1000;
+}
 
 Vector2 StickCenter() {
     return {105.0f, screenHeight - 105.0f};
@@ -358,6 +407,10 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         app->shootRequested = false;
     }
 
+    // Swap player positions with the other phone.
+    SendMyPlayer(app);
+    ReceiveRemotePlayer(app);
+
     app->enemySpawnTimer -= deltaTime;
     if (app->enemySpawnTimer <= 0.0f && app->enemies.size() < 8) {
         SpawnEnemy(app);
@@ -434,6 +487,20 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     SDL_RenderLine(app->renderer, app->player.x, app->player.y,
                    app->player.x + app->aimDirection.x * 25.0f,
                    app->player.y + app->aimDirection.y * 25.0f);
+
+    // Draw the other phone's player in green.
+    if (HasRemotePlayer(app)) {
+        SDL_SetRenderDrawColor(app->renderer, 110, 230, 120, SDL_ALPHA_OPAQUE);
+        DrawFilledRect(app->renderer, app->remotePlayer.x - playerSize * 0.5f,
+                       app->remotePlayer.y - playerSize * 0.5f, playerSize, playerSize);
+        SDL_RenderLine(app->renderer, app->remotePlayer.x, app->remotePlayer.y,
+                       app->remotePlayer.x + app->remoteAim.x * 25.0f,
+                       app->remotePlayer.y + app->remoteAim.y * 25.0f);
+    }
+
+    // USB status in the top-left corner.
+    SDL_SetRenderDrawColor(app->renderer, 200, 210, 230, SDL_ALPHA_OPAQUE);
+    SDL_RenderDebugText(app->renderer, 10.0f, 10.0f, usb::status().c_str());
 
     // Draw a simple on-screen joystick and shoot button for mouse or touch-style input.
     const Vector2 stickCenter = StickCenter();

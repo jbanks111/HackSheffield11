@@ -45,5 +45,5 @@ if(NOT SDL_SAMPLE_DEPENDENCIES_AVAILABLE)
 endif()
 
 set(STARTER_TARGET my_sdl_game)
-add_executable(${STARTER_TARGET} src/main.cpp)
+add_executable(${STARTER_TARGET} src/main.cpp src/usb_link.cpp)
 target_link_libraries(${STARTER_TARGET} PRIVATE SDL3::SDL3)

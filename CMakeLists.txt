@@ -37,11 +37,20 @@ else()
 endif()
 
 # Add your sources to the target
-target_sources(${EXECUTABLE_NAME} 
-PRIVATE 
-    src/main.cpp
-    src/iosLaunchScreen.storyboard
-)
+if (ANDROID)
+    # On Android, build OUR game (starter/) as libmain.so
+    target_sources(${EXECUTABLE_NAME}
+    PRIVATE
+        starter/src/main.cpp
+        starter/src/usb_link.cpp
+    )
+else()
+    target_sources(${EXECUTABLE_NAME}
+    PRIVATE
+        src/main.cpp
+        src/iosLaunchScreen.storyboard
+    )
+endif()
 # What is iosLaunchScreen.storyboard? This file describes what Apple's mobile platforms
 # should show the user while the application is starting up. If you don't include one,
 # then you get placed in a compatibility mode that does not allow HighDPI.
@@ -90,6 +99,7 @@ set(SDLIMAGE_AVIF OFF)	# disable formats we don't use to make the build faster a
 set(SDLIMAGE_BMP OFF)
 set(SDLIMAGE_JPG OFF)
 set(SDLIMAGE_WEBP OFF)
+set(SDLIMAGE_TIF OFF)   # not needed, and libtiff's "build" folder is hidden by our .gitignore
 set(SDLIMAGE_PNG_LIBPNG OFF)    # SDL3 includes built-in support for loading PNGs. If you need more than what that supports, enable this option.
 add_subdirectory(SDL_image EXCLUDE_FROM_ALL)
 
@@ -198,7 +208,9 @@ if(CMAKE_SYSTEM_NAME MATCHES "Darwin")
 endif()
 
 # Include the new project starter as a separate target in the generated solution.
-set(SDL_SAMPLE_DEPENDENCIES_AVAILABLE ON)
-add_subdirectory(starter)
-set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT my_sdl_game)
-
+# (Not on Android: there the game is built into libmain above.)
+if (NOT ANDROID)
+    set(SDL_SAMPLE_DEPENDENCIES_AVAILABLE ON)
+    add_subdirectory(starter)
+    set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT my_sdl_game)
+endif()
