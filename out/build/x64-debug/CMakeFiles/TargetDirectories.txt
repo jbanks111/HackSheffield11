@@ -1,0 +1,5 @@
+C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/Ruby Ridge/out/build/x64-debug/CMakeFiles/edit_cache.dir
+C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/Ruby Ridge/out/build/x64-debug/CMakeFiles/rebuild_cache.dir
+C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/Ruby Ridge/out/build/x64-debug/Ruby Ridge/CMakeFiles/CMakeTarget.dir
+C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/Ruby Ridge/out/build/x64-debug/Ruby Ridge/CMakeFiles/edit_cache.dir
+C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/Ruby Ridge/out/build/x64-debug/Ruby Ridge/CMakeFiles/rebuild_cache.dir
