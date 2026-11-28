@@ -1,4 +1,4 @@
-﻿#define SDL_MAIN_USE_CALLBACKS
+#define SDL_MAIN_USE_CALLBACKS
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <SDL3_mixer/SDL_mixer.h>
@@ -11,9 +11,9 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <random>
-#include <string>
 #include <vector>
 
 #include "usb_link.h"
@@ -113,6 +113,7 @@ struct Enemy {
     float animationTimer = 0.0f;
 };
 
+
 enum class PowerUpType : uint8_t { none, health, shotgun, uzi };
 
 struct Pickup {
@@ -126,8 +127,19 @@ float PowerUpDuration(PowerUpType type) {
 }
 
 // Hit points, invulnerability and respawn for one player. Index 0 = host player, 1 = guest player.
+
+struct ScoreEntry {
+    int p1Kills = 0;
+    int p2Kills = 0;
+};
+
+constexpr size_t maxLeaderboardEntries = 10;
+
+// Hit points, invulnerability, kills and respawn for one player. Index 0 = host player, 1 = guest player.
+
 struct PlayerStatus {
     int hp = playerMaxHp;
+    int kills = 0;
     float invulnerable = 0.0f;
     float respawn = 0.0f;
     int ammo = playerAmmoCapacity;
@@ -216,9 +228,13 @@ constexpr float entryRunSpeed = 340.0f;     // how fast they run in
 constexpr int stageCount = static_cast<int>(stageInfo.size());
 
 // Title screen buttons (in 960x640 game coordinates)
-constexpr SDL_FRect startButton{360.0f, 470.0f, 240.0f, 64.0f};
-constexpr SDL_FRect swapSkinsButton{380.0f, 395.0f, 200.0f, 44.0f};
-constexpr SDL_FRect powerUpButton{screenWidth - 210.0f, screenHeight - 275.0f, 195.0f, 58.0f};
+constexpr SDL_FRect startButton{120.0f, 430.0f, 240.0f, 64.0f};
+constexpr SDL_FRect victoryButton{360.0f, 470.0f, 240.0f, 64.0f};
+constexpr SDL_FRect swapSkinsButton{140.0f, 355.0f, 200.0f, 44.0f};
+
+SDL_FRect StartButtonForPhase(GamePhase phase) {
+    return phase == GamePhase::Victory ? victoryButton : startButton;
+}
 
 struct AppContext {
     SDL_Window* window = nullptr;
@@ -276,9 +292,9 @@ struct AppContext {
     GamePhase phase = GamePhase::Title;
     int stage = 0;                    // 0, 1, 2
     float phaseTimer = 0.0f;          // seconds since the current phase started
-    //int enemiesSpawned = 0;           // this stage
+    int enemiesSpawned = 0;           // this stage
     int enemiesLeft = 0;              // for the HUD (guest gets it from the host)
-    //float waveTimer = 0.0f;
+    float waveTimer = 0.0f;
     uint8_t hostSkin = 0;             // 0 = host uses "player" sprites, 1 = host uses "player2"
     std::vector<Wall> walls;          // cabin walls (stage 3 only)
 
@@ -290,10 +306,8 @@ struct AppContext {
     int ratePlayer = 0, rateSnapshot = 0, totalBad = 0, totalRejected = 0;   // shown on screen
     Uint64 rateWindowStart = 0;
 
-    // The number of enemies spawned so far in the current level. Reset to 0 when starting a new level.
-    int enemiesSpawned = 0;   // how many of this level's enemies have appeared so far
-    float waveTimer = 1.0f;   // short delay before the first wave
-    bool levelComplete = false;
+    std::vector<ScoreEntry> leaderboard; // most recent 10 completed runs
+    bool scoreRecorded = false;
 };
 
 // Am I the phone that runs the game (enemies, bullets, hits)?
@@ -398,6 +412,48 @@ void UpdateAmmo(PlayerStatus& status, int capacity, float deltaTime) {
         status.ammoReloadDelayLeft = 0.0f;
         status.ammoRegenTimer = 0.0f;
     }
+}
+
+std::string LeaderboardPath() {
+    char* prefPath = SDL_GetPrefPath("HackSheffield", "RubyRidge");
+    if (!prefPath) {
+        return "leaderboard.txt";
+    }
+    const std::string path = std::string(prefPath) + "leaderboard.txt";
+    SDL_free(prefPath);
+    return path;
+}
+
+void LoadLeaderboard(AppContext* app) {
+    app->leaderboard.clear();
+    std::ifstream in(LeaderboardPath());
+    int p1Kills = 0;
+    int p2Kills = 0;
+    while (in >> p1Kills >> p2Kills) {
+        app->leaderboard.push_back({std::max(0, p1Kills), std::max(0, p2Kills)});
+        if (app->leaderboard.size() >= maxLeaderboardEntries) {
+            break;
+        }
+    }
+}
+
+void SaveLeaderboard(const AppContext* app) {
+    std::ofstream out(LeaderboardPath(), std::ios::trunc);
+    if (!out) {
+        SDL_Log("Could not save leaderboard to %s", LeaderboardPath().c_str());
+        return;
+    }
+    for (const ScoreEntry& entry : app->leaderboard) {
+        out << entry.p1Kills << ' ' << entry.p2Kills << '\n';
+    }
+}
+
+void RecordLeaderboardScore(AppContext* app, int p1Kills, int p2Kills) {
+    app->leaderboard.insert(app->leaderboard.begin(), {std::max(0, p1Kills), std::max(0, p2Kills)});
+    if (app->leaderboard.size() > maxLeaderboardEntries) {
+        app->leaderboard.resize(maxLeaderboardEntries);
+    }
+    SaveLeaderboard(app);
 }
 
 // ============================================================================
@@ -550,7 +606,7 @@ void SendSnapshot(const AppContext* app) {
     w.U8(app->hostSkin);
     w.F32(app->phaseTimer);
     w.U16(static_cast<uint16_t>(std::max(app->enemiesLeft, 0)));
-    // Both players' health
+    // Both players' health, ammo, and kills
     for (const PlayerStatus& status : app->players) {
         w.U8(static_cast<uint8_t>(std::max(status.hp, 0)));
         w.U8(status.invulnerable > 0.0f ? 1 : 0);
@@ -563,6 +619,7 @@ void SendSnapshot(const AppContext* app) {
         w.U8(static_cast<uint8_t>(status.activePowerUp));
         w.U16(static_cast<uint16_t>(std::clamp(status.activePowerUpTimer, 0.0f, shotgunPowerUpDuration) * 1000.0f));
         w.U16(static_cast<uint16_t>(std::clamp(status.uziAngle, 0.0f, 6.2831853f) * 1000.0f));
+        w.U16(static_cast<uint16_t>(std::max(status.kills, 0)));
     }
     // Trees and rocks
     w.U16(static_cast<uint16_t>(app->obstacles.size()));
@@ -638,6 +695,7 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
             FireShotgunBurst(app, position, aim, ownerGuestPlayer);
         } else if (r.ok && guest.activePowerUp != PowerUpType::uzi
                    && ConsumeAmmo(app, ownerGuestPlayer)) {
+        if (r.ok && app->phase == GamePhase::Playing && ConsumeAmmo(app, ownerGuestPlayer)) {
             FirePlayerWeapon(app, position, aim, ownerGuestPlayer);
         }
     } else if (type == messageSnapshot && !IsInCharge()) {
@@ -668,6 +726,7 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
                 ? static_cast<PowerUpType>(active) : PowerUpType::none;
             status.activePowerUpTimer = r.U16() / 1000.0f;
             status.uziAngle = r.U16() / 1000.0f;
+            status.kills = r.U16();
         }
         std::vector<Obstacle> obstacles(r.U16());
         for (Obstacle& obstacle : obstacles) {
@@ -706,8 +765,15 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
             // (puts our player at the start, builds the cabin walls, clears old bullets).
             const bool gameStarted = newPhase == GamePhase::Playing
                 && (app->phase == GamePhase::Title || app->phase == GamePhase::Victory);
+            if (gameStarted) {
+                app->scoreRecorded = false;
+            }
             if (gameStarted || stage != app->stage) {
                 SetupStage(app, stage);
+            }
+            if (newPhase == GamePhase::Victory && app->phase != GamePhase::Victory && !app->scoreRecorded) {
+                RecordLeaderboardScore(app, players[ownerHostPlayer].kills, players[ownerGuestPlayer].kills);
+                app->scoreRecorded = true;
             }
             app->phase = newPhase;
             app->phaseTimer = phaseTimer;
@@ -1350,8 +1416,13 @@ void SetupStage(AppContext* app, int stage) {
     app->enemiesSpawned = 0;
     app->enemiesLeft = stageInfo[app->stage].totalEnemies;
     app->waveTimer = 0.0f;
-    app->players = {}; // everyone back on full health for the new stage
+    // Restore full health/ammo for the new stage while keeping each player's kill count for this run.
+    const std::array<int, 2> savedKills{app->players[0].kills, app->players[1].kills};
+    app->players = {};
     ResetAmmoForSelectedSkins(app);
+    for (size_t i = 0; i < app->players.size(); ++i) {
+        app->players[i].kills = savedKills[i];
+    }
     app->player = {entryX, StartPosition(app->stage, MyOwnerId()).y}; // they run in during the intro
     app->aimDirection = {1.0f, 0.0f};
     app->phase = GamePhase::Playing;
@@ -1359,6 +1430,8 @@ void SetupStage(AppContext* app, int stage) {
 }
 
 void StartGame(AppContext* app) {
+    app->players = {};
+    app->scoreRecorded = false;
     SetupStage(app, 0);
 }
 
@@ -1375,6 +1448,10 @@ void UpdateGameFlow(AppContext* app, float deltaTime) {
             app->bullets.clear();
             app->phase = app->stage + 1 < stageCount ? GamePhase::Transition : GamePhase::Victory;
             app->phaseTimer = 0.0f;
+            if (app->phase == GamePhase::Victory && !app->scoreRecorded) {
+                RecordLeaderboardScore(app, app->players[ownerHostPlayer].kills, app->players[ownerGuestPlayer].kills);
+                app->scoreRecorded = true;
+            }
             return;
         }
         // Everyone in this wave is down: next wave after a short breather.
@@ -1397,7 +1474,7 @@ bool InsideRect(float x, float y, const SDL_FRect& r) {
 // A tap on the title or victory screen.
 void HandleMenuTap(AppContext* app, float x, float y) {
     if (!IsInCharge()) return; // the guest waits for the host
-    if (InsideRect(x, y, startButton)) {
+    if (InsideRect(x, y, StartButtonForPhase(app->phase))) {
         if (app->phase == GamePhase::Title) StartGame(app);
         else if (app->phase == GamePhase::Victory) { app->phase = GamePhase::Title; app->phaseTimer = 0.0f; }
     } else if (app->phase == GamePhase::Title && usb::isConnected() && InsideRect(x, y, swapSkinsButton)) {
@@ -1455,6 +1532,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
     // The game opens on the title screen, with the stage 1 forest behind it.
     LoadSceneArt(app, "kaniksu");
     BuildLevel(app, 0);
+    LoadLeaderboard(app);
 
     // If sprites can't be loaded, the game keeps going and draws plain shapes instead.
     if (!LoadSpriteFrames(app, app->playerFrames, "player")) {
@@ -1493,11 +1571,28 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
 
     // Title and victory screens: taps/clicks press the menu buttons.
     if (app->phase == GamePhase::Title || app->phase == GamePhase::Victory) {
+        const SDL_FRect activeButton = StartButtonForPhase(app->phase);
         if (event->type == SDL_EVENT_FINGER_DOWN) HandleMenuTap(app, event->tfinger.x, event->tfinger.y);
-        if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN) HandleMenuTap(app, event->button.x, event->button.y);
-        if (event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat
-            && (event->key.key == SDLK_RETURN || event->key.key == SDLK_SPACE)) {
-            HandleMenuTap(app, startButton.x + 1.0f, startButton.y + 1.0f);
+        if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.button == SDL_BUTTON_LEFT) {
+            HandleMenuTap(app, event->button.x, event->button.y);
+        }
+        if (event->type == SDL_EVENT_KEY_DOWN) {
+            if (event->key.key == SDLK_ESCAPE) return SDL_APP_SUCCESS;
+            if (!event->key.repeat && (event->key.key == SDLK_RETURN || event->key.key == SDLK_SPACE)) {
+                HandleMenuTap(app, activeButton.x + 1.0f, activeButton.y + 1.0f);
+            }
+        }
+        if (event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && event->gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) {
+            HandleMenuTap(app, activeButton.x + 1.0f, activeButton.y + 1.0f);
+        }
+        if (event->type == SDL_EVENT_GAMEPAD_ADDED && !app->gamepad) {
+            app->gamepad = SDL_OpenGamepad(event->gdevice.which);
+        }
+        if (event->type == SDL_EVENT_GAMEPAD_REMOVED && app->gamepad
+            && SDL_GetGamepadID(app->gamepad) == event->gdevice.which) {
+            SDL_CloseGamepad(app->gamepad);
+            app->gamepad = nullptr;
+            app->gamepadShootWasDown = false;
         }
         if (event->type == SDL_EVENT_QUIT) return SDL_APP_SUCCESS;
         return SDL_APP_CONTINUE;
@@ -1664,23 +1759,7 @@ void UpdateWorld(AppContext* app, float deltaTime) {
     }
     UpdateActivePowerUps(app, deltaTime);
 
-    // ---- Enemies: spawn, wander, bounce off trees/rocks, shoot ----
-
-    // Spawn a new enemy every 1.8 seconds, up to a maximum of 8.
-    // Next wave arrives only once the current wave is wiped out.
-    if (app->enemies.empty() && app->enemiesSpawned < totalEnemiesLevel1) {
-        app->waveTimer -= deltaTime;
-        if (app->waveTimer <= 0.0f) {
-            for (int i = 0; i < enemiesPerWave && app->enemiesSpawned < totalEnemiesLevel1; ++i) {
-                SpawnEnemy(app);
-                ++app->enemiesSpawned;
-            }
-            app->waveTimer = timeBetweenWaves;
-        }
-    } else if (app->enemies.empty() && app->enemiesSpawned >= totalEnemiesLevel1) {
-        app->levelComplete = true; // all 12 dead: show a "Level 1 complete" screen later
-    }
-
+    // ---- Enemies: wander, bounce off trees/rocks/cabin walls, shoot ----
     for (Enemy& enemy : app->enemies) {
         enemy.timeToTurn -= deltaTime;
         if (enemy.timeToTurn <= 0.0f) {
@@ -1766,6 +1845,9 @@ void UpdateWorld(AppContext* app, float deltaTime) {
                     enemy.hp -= bullet.damage;
                     enemy.hitFlash = hitFlashTime;
                     if (enemy.hp <= 0) TrySpawnEnemyDrop(app, enemy.position);
+                    if (enemy.hp <= 0 && bullet.owner < app->players.size()) {
+                        app->players[bullet.owner].kills += 1;
+                    }
                     bulletGone[b] = true;
                     break;
                 }
@@ -2099,14 +2181,24 @@ void DrawWorld(AppContext* app) {
     }
     
 
-    // HUD: local ammo counter sits below health; partner status follows below it.
+    // HUD: local ammo and kills sit below health; partner status follows below it.
     DrawHearts(renderer, screenWidth - 10.0f, 10.0f, me, 230, 60, 60);
     DrawAmmoIndicator(renderer, screenWidth - 55.0f, 28.0f, me,
                       AmmoCapacityForOwner(app, MyOwnerId()), 255, 203, 89);
+    {
+        char killText[32];
+        SDL_snprintf(killText, sizeof(killText), "P%d KILLS %d", MyOwnerId() + 1, me.kills);
+        SDL_SetRenderDrawColor(renderer, 255, 220, 140, SDL_ALPHA_OPAQUE);
+        DrawTextCentered(renderer, screenWidth - 55.0f, 40.0f, killText);
+    }
     if (HasRemotePlayer(app)) {
-        DrawHearts(renderer, screenWidth - 10.0f, 48.0f, partner, 110, 230, 120);
-        DrawAmmoIndicator(renderer, screenWidth - 55.0f, 66.0f, partner,
+        DrawHearts(renderer, screenWidth - 10.0f, 58.0f, partner, 110, 230, 120);
+        DrawAmmoIndicator(renderer, screenWidth - 55.0f, 76.0f, partner,
                           AmmoCapacityForOwner(app, partnerId), 150, 240, 160);
+        char killText[32];
+        SDL_snprintf(killText, sizeof(killText), "P%d KILLS %d", partnerId + 1, partner.kills);
+        SDL_SetRenderDrawColor(renderer, 150, 240, 160, SDL_ALPHA_OPAQUE);
+        DrawTextCentered(renderer, screenWidth - 55.0f, 88.0f, killText);
     }
     if (!me.IsAlive()) {
         char text[64];
@@ -2137,6 +2229,23 @@ void DrawButton(SDL_Renderer* renderer, const SDL_FRect& rect, const char* label
     DrawBigText(renderer, rect.x + rect.w * 0.5f, rect.y + rect.h * 0.5f - 8.0f, label, 2.0f);
 }
 
+void DrawUsbDiagnostics(const AppContext* app) {
+    SDL_SetRenderDrawColor(app->renderer, 200, 210, 230, SDL_ALPHA_OPAQUE);
+    SDL_RenderDebugText(app->renderer, 10.0f, 10.0f, usb::status().c_str());
+    if (usb::isConnected()) {
+        char line[128];
+        SDL_snprintf(line, sizeof(line), "v%d other:v%d  in/s: player %d world %d  junk %d  rejected %d",
+                     protocolVersion, app->otherProtocol, app->ratePlayer, app->rateSnapshot,
+                     app->totalBad, app->totalRejected);
+        SDL_RenderDebugText(app->renderer, 10.0f, 22.0f, line);
+        if (app->otherProtocol >= 0 && app->otherProtocol != protocolVersion) {
+            SDL_SetRenderDrawColor(app->renderer, 255, 90, 90, SDL_ALPHA_OPAQUE);
+            DrawTextCentered(app->renderer, screenWidth * 0.5f, screenHeight * 0.5f - 90.0f,
+                             "OTHER PHONE HAS A DIFFERENT BUILD - install the same build on both");
+        }
+    }
+}
+
 // Stage name, enemies left, the run between stages and the fades.
 void DrawStageOverlay(AppContext* app) {
     SDL_Renderer* renderer = app->renderer;
@@ -2164,7 +2273,55 @@ void DrawStageOverlay(AppContext* app) {
     }
 }
 
-// Title screen (RUBY RIDGE, players, skins, start) and the victory screen.
+void DrawLeaderboardPanel(const AppContext* app) {
+    SDL_Renderer* renderer = app->renderer;
+    constexpr float panelX = 465.0f;
+    constexpr float panelY = 135.0f;
+    constexpr float panelW = 460.0f;
+    constexpr float panelH = 380.0f;
+
+    SDL_SetRenderDrawColor(renderer, 18, 22, 28, 225);
+    DrawFilledRect(renderer, panelX, panelY, panelW, panelH);
+    SDL_SetRenderDrawColor(renderer, 160, 140, 100, 255);
+    const SDL_FRect panelBorder{panelX, panelY, panelW, panelH};
+    SDL_RenderRect(renderer, &panelBorder);
+
+    const float panelCenterX = panelX + panelW * 0.5f;
+    SDL_SetRenderDrawColor(renderer, 255, 215, 140, 255);
+    DrawBigText(renderer, panelCenterX, panelY + 18.0f, "TOP 10 LAST SCORES", 1.5f);
+
+    SDL_SetRenderDrawColor(renderer, 175, 190, 210, 255);
+    DrawTextCentered(renderer, panelCenterX, panelY + 54.0f,
+                     "RANK     P1 KILLS     P2 KILLS     TOTAL");
+    SDL_SetRenderDrawColor(renderer, 75, 90, 110, 255);
+    SDL_RenderLine(renderer, panelX + 20.0f, panelY + 68.0f, panelX + panelW - 20.0f, panelY + 68.0f);
+
+    if (app->leaderboard.empty()) {
+        SDL_SetRenderDrawColor(renderer, 165, 175, 190, 255);
+        DrawTextCentered(renderer, panelCenterX, panelY + 200.0f, "NO GAMES COMPLETED YET");
+        return;
+    }
+
+    std::vector<ScoreEntry> ranked = app->leaderboard;
+    std::stable_sort(ranked.begin(), ranked.end(), [](const ScoreEntry& a, const ScoreEntry& b) {
+        return (a.p1Kills + a.p2Kills) > (b.p1Kills + b.p2Kills);
+    });
+    for (size_t i = 0; i < ranked.size() && i < maxLeaderboardEntries; ++i) {
+        const ScoreEntry& entry = ranked[i];
+        const int total = entry.p1Kills + entry.p2Kills;
+        char row[80];
+        SDL_snprintf(row, sizeof(row), "#%2zu        %3d          %3d         %3d",
+                     i + 1, entry.p1Kills, entry.p2Kills, total);
+        if (i == 0) {
+            SDL_SetRenderDrawColor(renderer, 255, 220, 100, 255);
+        } else {
+            SDL_SetRenderDrawColor(renderer, 225, 232, 240, 255);
+        }
+        DrawTextCentered(renderer, panelCenterX, panelY + 84.0f + static_cast<float>(i) * 28.0f, row);
+    }
+}
+
+// Title screen (RUBY RIDGE, players, skins, leaderboard, start) and the victory screen.
 void DrawMenu(AppContext* app) {
     SDL_Renderer* renderer = app->renderer;
     if (app->sceneArt.background) SDL_RenderTexture(renderer, app->sceneArt.background, nullptr, nullptr);
@@ -2175,58 +2332,64 @@ void DrawMenu(AppContext* app) {
 
     if (app->phase == GamePhase::Victory) {
         SDL_SetRenderDrawColor(renderer, 255, 210, 120, 255);
-        DrawBigText(renderer, screenWidth * 0.5f, 150.0f, "YOU HELD THE RIDGE", 5.0f);
+        DrawBigText(renderer, screenWidth * 0.5f, 140.0f, "YOU HELD THE RIDGE", 5.0f);
         SDL_SetRenderDrawColor(renderer, 230, 230, 230, 255);
-        DrawBigText(renderer, screenWidth * 0.5f, 240.0f, "All three stages cleared", 2.0f);
-        if (inCharge) DrawButton(renderer, startButton, "BACK TO TITLE", true);
-        else DrawBigText(renderer, screenWidth * 0.5f, startButton.y + 24.0f, "Waiting for the host...", 2.0f);
+        DrawBigText(renderer, screenWidth * 0.5f, 230.0f, "All three stages cleared", 2.0f);
+        char summary[64];
+        SDL_snprintf(summary, sizeof(summary), "P1 KILLS: %d    P2 KILLS: %d",
+                     app->players[ownerHostPlayer].kills, app->players[ownerGuestPlayer].kills);
+        SDL_SetRenderDrawColor(renderer, 255, 225, 150, 255);
+        DrawBigText(renderer, screenWidth * 0.5f, 290.0f, summary, 2.0f);
+        if (inCharge) DrawButton(renderer, victoryButton, "BACK TO TITLE", true);
+        else DrawBigText(renderer, screenWidth * 0.5f, victoryButton.y + 24.0f, "Waiting for the host...", 2.0f);
         return;
     }
 
     // Title
     SDL_SetRenderDrawColor(renderer, 200, 40, 40, 255); // shadow
-    DrawBigText(renderer, screenWidth * 0.5f + 5.0f, 75.0f, "RUBY RIDGE", 8.0f);
+    DrawBigText(renderer, screenWidth * 0.5f + 5.0f, 45.0f, "RUBY RIDGE", 7.0f);
     SDL_SetRenderDrawColor(renderer, 255, 215, 140, 255);
-    DrawBigText(renderer, screenWidth * 0.5f, 70.0f, "RUBY RIDGE", 8.0f);
+    DrawBigText(renderer, screenWidth * 0.5f, 40.0f, "RUBY RIDGE", 7.0f);
 
-    // Player previews (2x size, idle frame facing down)
+    // Player previews (2x size, idle frame facing down) on the left column
     auto drawPreview = [&](float centerX, uint8_t owner, const char* label) {
         SDL_Texture* texture = FramesFor(app, owner)[static_cast<size_t>(Facing::Down)][0];
-        const SDL_FRect rect{centerX - playerDrawWidth, 205.0f, playerDrawWidth * 2.0f, playerDrawHeight * 2.0f};
+        const SDL_FRect rect{centerX - playerDrawWidth, 145.0f, playerDrawWidth * 2.0f, playerDrawHeight * 2.0f};
         if (texture) {
             SDL_RenderTexture(renderer, texture, nullptr, &rect);
         } else {
             SDL_SetRenderDrawColor(renderer, owner == ownerHostPlayer ? 90 : 110, owner == ownerHostPlayer ? 190 : 230,
                                    owner == ownerHostPlayer ? 255 : 120, 255);
-            DrawFilledRect(renderer, centerX - 28.0f, 240.0f, 56.0f, 56.0f);
+            DrawFilledRect(renderer, centerX - 28.0f, 180.0f, 56.0f, 56.0f);
         }
         SDL_SetRenderDrawColor(renderer, 240, 240, 240, 255);
-        DrawBigText(renderer, centerX, 350.0f, label, 1.5f);
+        DrawBigText(renderer, centerX, 290.0f, label, 1.5f);
     };
     const bool iAmHost = MyOwnerId() == ownerHostPlayer;
     if (connected) {
-        drawPreview(360.0f, ownerHostPlayer, iAmHost ? "PLAYER 1 (YOU)" : "PLAYER 1");
-        drawPreview(600.0f, ownerGuestPlayer, iAmHost ? "PLAYER 2" : "PLAYER 2 (YOU)");
+        drawPreview(150.0f, ownerHostPlayer, iAmHost ? "PLAYER 1 (YOU)" : "PLAYER 1");
+        drawPreview(330.0f, ownerGuestPlayer, iAmHost ? "PLAYER 2" : "PLAYER 2 (YOU)");
         if (iAmHost) DrawButton(renderer, swapSkinsButton, "SWAP SKINS", true);
         else {
             SDL_SetRenderDrawColor(renderer, 200, 200, 200, 255);
-            DrawBigText(renderer, screenWidth * 0.5f, swapSkinsButton.y + 14.0f, "The host picks the skins", 1.5f);
+            DrawBigText(renderer, 240.0f, swapSkinsButton.y + 14.0f, "The host picks the skins", 1.5f);
         }
     } else {
-        drawPreview(screenWidth * 0.5f, ownerHostPlayer, "YOU");
+        drawPreview(240.0f, ownerHostPlayer, "YOU");
         SDL_SetRenderDrawColor(renderer, 200, 200, 200, 255);
-        DrawBigText(renderer, screenWidth * 0.5f, swapSkinsButton.y + 14.0f,
-                    "Plug in a second phone for 2 players", 1.5f);
+        DrawBigText(renderer, 240.0f, swapSkinsButton.y + 14.0f,
+                    "Plug in a second phone for 2 players", 1.25f);
     }
 
     if (inCharge) {
         DrawButton(renderer, startButton, "START", true);
     } else {
         SDL_SetRenderDrawColor(renderer, 255, 225, 150, 255);
-        DrawBigText(renderer, screenWidth * 0.5f, startButton.y + 24.0f, "Waiting for the host to start...", 2.0f);
+        DrawBigText(renderer, 240.0f, startButton.y + 24.0f, "Waiting for host...", 1.5f);
     }
-}
 
+    DrawLeaderboardPanel(app);
+}
 SDL_AppResult SDL_AppIterate(void* appstate) {
     auto* app = static_cast<AppContext*>(appstate);
     const Uint64 now = SDL_GetTicks();
@@ -2366,22 +2529,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         DrawWorld(app);
         DrawStageOverlay(app);
     }
-
-    // USB status in the top-left corner, with live link diagnostics underneath.
-    SDL_SetRenderDrawColor(app->renderer, 200, 210, 230, SDL_ALPHA_OPAQUE);
-    SDL_RenderDebugText(app->renderer, 10.0f, 10.0f, usb::status().c_str());
-    if (usb::isConnected()) {
-        char line[128];
-        SDL_snprintf(line, sizeof(line), "v%d other:v%d  in/s: player %d world %d  junk %d  rejected %d",
-                     protocolVersion, app->otherProtocol, app->ratePlayer, app->rateSnapshot,
-                     app->totalBad, app->totalRejected);
-        SDL_RenderDebugText(app->renderer, 10.0f, 22.0f, line);
-        if (app->otherProtocol >= 0 && app->otherProtocol != protocolVersion) {
-            SDL_SetRenderDrawColor(app->renderer, 255, 90, 90, SDL_ALPHA_OPAQUE);
-            DrawTextCentered(app->renderer, screenWidth * 0.5f, screenHeight * 0.5f - 90.0f,
-                             "OTHER PHONE HAS A DIFFERENT BUILD - install the same build on both");
-        }
-    }
+    DrawUsbDiagnostics(app);
 
     if (app->phase != GamePhase::Playing) {
         SDL_RenderPresent(app->renderer);
