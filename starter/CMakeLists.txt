@@ -58,4 +58,8 @@ add_custom_command(TARGET ${STARTER_TARGET} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/../player_tiles"
         "$<TARGET_FILE_DIR:${STARTER_TARGET}>/player_tiles"
+    # Maps (scenes/ in the repo root, one folder per scene)
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/../scenes"
+        "$<TARGET_FILE_DIR:${STARTER_TARGET}>/scenes"
 )
