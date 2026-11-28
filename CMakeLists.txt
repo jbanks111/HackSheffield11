@@ -97,7 +97,7 @@ add_subdirectory(SDL_mixer EXCLUDE_FROM_ALL)
 set(SDLIMAGE_VENDORED ON)
 set(SDLIMAGE_AVIF OFF)	# disable formats we don't use to make the build faster and smaller.
 set(SDLIMAGE_BMP OFF)
-set(SDLIMAGE_JPG OFF)
+set(SDLIMAGE_JPG ON)    # our player sprites may be .jpg
 set(SDLIMAGE_WEBP OFF)
 set(SDLIMAGE_TIF OFF)   # not needed, and libtiff's "build" folder is hidden by our .gitignore
 set(SDLIMAGE_PNG_LIBPNG OFF)    # SDL3 includes built-in support for loading PNGs. If you need more than what that supports, enable this option.
@@ -166,6 +166,8 @@ else()
         add_custom_command(POST_BUILD
             TARGET "${EXECUTABLE_NAME}"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_LIST_DIR}/starter/assets/music.mp3" "${MOBILE_ASSETS_DIR}/music.mp3"
+            # Player sprites: player_tiles/ (repo root) -> into the Android app
+            COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_LIST_DIR}/player_tiles" "${MOBILE_ASSETS_DIR}/player_tiles"
         )
     endif()
 endif()
