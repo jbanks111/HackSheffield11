@@ -38,7 +38,7 @@ if(NOT SDL_SAMPLE_DEPENDENCIES_AVAILABLE)
     set(SDLIMAGE_VENDORED ON)
     set(SDLIMAGE_AVIF OFF)
     set(SDLIMAGE_BMP OFF)
-    set(SDLIMAGE_JPG OFF)
+    set(SDLIMAGE_JPG ON)
     set(SDLIMAGE_WEBP OFF)
     set(SDLIMAGE_PNG_LIBPNG OFF)
     add_subdirectory("${SDL_SAMPLE_ROOT}/SDL_image" "${CMAKE_BINARY_DIR}/SDL_image" EXCLUDE_FROM_ALL)
@@ -46,4 +46,9 @@ endif()
 
 set(STARTER_TARGET my_sdl_game)
 add_executable(${STARTER_TARGET} src/main.cpp)
-target_link_libraries(${STARTER_TARGET} PRIVATE SDL3::SDL3)
+target_link_libraries(${STARTER_TARGET} PRIVATE SDL3_image::SDL3_image SDL3::SDL3)
+add_custom_command(TARGET ${STARTER_TARGET} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/../player_tiles"
+        "$<TARGET_FILE_DIR:${STARTER_TARGET}>/player_tiles"
+    COMMENT "Copying player animation frames")
