@@ -81,6 +81,7 @@ struct AppContext {
     SDL_Renderer* renderer = nullptr;
     SDL_Gamepad* gamepad = nullptr;
     std::array<std::array<SDL_Texture*, 4>, 4> playerFrames{};
+    std::array<std::array<SDL_Texture*, 4>, 4> player2Frames{};
     std::array<std::array<SDL_Texture*, 4>, 4> enemyFrames{};
     Facing facing = Facing::Down;
     size_t animationFrame = 0;
@@ -111,6 +112,11 @@ struct AppContext {
     // The other phone's player (received over USB)
     Vector2 remotePlayer{};
     Vector2 remoteAim{1.0f, 0.0f};
+    Vector2 remoteAnimationPosition{};
+    Facing remoteFacing = Facing::Down;
+    size_t remoteAnimationFrame = 0;
+    float remoteAnimationTimer = 0.0f;
+    bool remoteAnimationKnown = false;
     Uint64 lastRemoteTime = 0;
     std::vector<uint8_t> receiveBuffer;
 };
@@ -530,6 +536,10 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
         SDL_Log("Enemy sprites could not be loaded");
         DestroySpriteFrames(app->enemyFrames);
     }
+    if (!LoadSpriteFrames(app, app->player2Frames, "player2")) {
+        SDL_Log("Player 2 sprites could not be loaded");
+        DestroySpriteFrames(app->player2Frames);
+    }
     int gamepadCount = 0;
     SDL_JoystickID* gamepads = SDL_GetGamepads(&gamepadCount);
     if (gamepads && gamepadCount > 0) {
@@ -790,6 +800,40 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     SendMyPlayer(app);
     ProcessIncomingMessages(app);
 
+    // The remote player's position packets drive its walk cycle and facing.
+    if (HasRemotePlayer(app)) {
+        if (app->remoteAnimationKnown) {
+            const Vector2 moved{app->remotePlayer.x - app->remoteAnimationPosition.x,
+                               app->remotePlayer.y - app->remoteAnimationPosition.y};
+            if (Length(moved) > 0.12f) {
+                if (std::abs(moved.x) > std::abs(moved.y)) {
+                    app->remoteFacing = moved.x < 0.0f ? Facing::Left : Facing::Right;
+                } else {
+                    app->remoteFacing = moved.y < 0.0f ? Facing::Up : Facing::Down;
+                }
+                app->remoteAnimationTimer += deltaTime;
+                while (app->remoteAnimationTimer >= playerAnimationFrameTime) {
+                    app->remoteAnimationTimer -= playerAnimationFrameTime;
+                    app->remoteAnimationFrame = (app->remoteAnimationFrame + 1) % 4;
+                }
+            } else {
+                app->remoteAnimationFrame = 0;
+                app->remoteAnimationTimer = 0.0f;
+                if (std::abs(app->remoteAim.x) > std::abs(app->remoteAim.y)) {
+                    app->remoteFacing = app->remoteAim.x < 0.0f ? Facing::Left : Facing::Right;
+                } else if (std::abs(app->remoteAim.y) > 0.0001f) {
+                    app->remoteFacing = app->remoteAim.y < 0.0f ? Facing::Up : Facing::Down;
+                }
+            }
+        }
+        app->remoteAnimationPosition = app->remotePlayer;
+        app->remoteAnimationKnown = true;
+    } else {
+        app->remoteAnimationKnown = false;
+        app->remoteAnimationFrame = 0;
+        app->remoteAnimationTimer = 0.0f;
+    }
+
     // From here down to the drawing, only the phone in charge updates the world.
     // The guest just draws the latest snapshot from the host.
     if (IsInCharge()) {
@@ -849,14 +893,16 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         SDL_RenderTexture(app->renderer, playerTexture, nullptr, &playerRect);
     }
 
-    // Draw the other phone's player in green.
+    // Draw the other phone's directional sprite without the old green square or aim line.
     if (HasRemotePlayer(app)) {
-        SDL_SetRenderDrawColor(app->renderer, 110, 230, 120, SDL_ALPHA_OPAQUE);
-        DrawFilledRect(app->renderer, app->remotePlayer.x - playerSize * 0.5f,
-                       app->remotePlayer.y - playerSize * 0.5f, playerSize, playerSize);
-        SDL_RenderLine(app->renderer, app->remotePlayer.x, app->remotePlayer.y,
-                       app->remotePlayer.x + app->remoteAim.x * 25.0f,
-                       app->remotePlayer.y + app->remoteAim.y * 25.0f);
+        const size_t direction = static_cast<size_t>(app->remoteFacing);
+        SDL_Texture* texture = app->player2Frames[direction][app->remoteAnimationFrame];
+        if (texture) {
+            const SDL_FRect rect{app->remotePlayer.x - playerDrawWidth * 0.5f,
+                                 app->remotePlayer.y - playerDrawHeight * 0.5f,
+                                 playerDrawWidth, playerDrawHeight};
+            SDL_RenderTexture(app->renderer, texture, nullptr, &rect);
+        }
     }
 
     // USB status in the top-left corner.
@@ -893,6 +939,7 @@ void SDL_AppQuit(void* appstate, SDL_AppResult) {
         }
         MIX_Quit();
         DestroySpriteFrames(app->playerFrames);
+        DestroySpriteFrames(app->player2Frames);
         DestroySpriteFrames(app->enemyFrames);
         SDL_DestroyRenderer(app->renderer);
         SDL_DestroyWindow(app->window);
