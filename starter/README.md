@@ -1,15 +1,15 @@
 # SDL3 Starter
 
-A small shape based starting point for a game. Both players and enemies use their four directional animations in the repository's `player_tiles` folder; numbered frames loop during movement. The blue player square, green player-two square, and red enemy circles are hidden behind their sprites. Yellow squares are shots, and the red circle in the lower-right corner is the shoot button.
+A small shape based starting point for a game. Both players and enemies use their four directional animations in the repository's `player_tiles` folder; numbered frames loop during movement. The blue player square, green player-two square, and red enemy circles are hidden behind their sprites. Yellow squares are shots.
 
 ## Controls
 
-- Touch: use one finger on the lower left joystick and another on the lower right shoot button. Hold shoot to fire repeatedly while moving.
-- Mouse: click and drag the lower left joystick; hold Space to shoot while steering, or click and hold the shoot button when stationary.
+- Touch: use the lower-left joystick to move and the lower-right joystick to aim and fire. Tap the center of the right joystick to fire at the nearest enemy.
+- Mouse: click and drag either joystick. Drag the right joystick to aim and fire; click its center to auto-aim at the nearest enemy.
 - Keyboard: WASD or arrow keys to move, Space to shoot, Escape to quit.
 - Gamepad: left stick to move, South face button (A on Xbox, Cross on PlayStation) to shoot.
 
-Shots travel in the direction the player is moving. When movement stops, the player keeps facing the last direction moved. Enemies appear around the edges, wander, and disappear when hit by a shot.
+The right aiming joystick controls shot direction independently of player movement. Shooting while aiming repeats automatically; a center tap fires one auto-aimed shot at the nearest enemy. Each player has 10 shots; after the magazine empties, firing pauses for 2 seconds, then ammo regenerates one round every 0.25 seconds. Ammo is shown below the health hearts. When movement stops, the player keeps facing the last direction moved. Enemies appear around the edges, wander, and disappear when hit by a shot.
 
 ## Build
 
