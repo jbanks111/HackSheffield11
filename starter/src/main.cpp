@@ -71,6 +71,9 @@ struct Enemy {
     Vector2 direction;
     float speed = 70.0f;
     float timeToTurn = 0.0f;
+    Facing facing = Facing::Down;
+    size_t animationFrame = 0;
+    float animationTimer = 0.0f;
 };
 
 struct AppContext {
@@ -78,6 +81,7 @@ struct AppContext {
     SDL_Renderer* renderer = nullptr;
     SDL_Gamepad* gamepad = nullptr;
     std::array<std::array<SDL_Texture*, 4>, 4> playerFrames{};
+    std::array<std::array<SDL_Texture*, 4>, 4> enemyFrames{};
     Facing facing = Facing::Down;
     size_t animationFrame = 0;
     float animationTimer = 0.0f;
@@ -346,11 +350,13 @@ Vector2 ShootButtonCenter() {
     return {screenWidth - 100.0f, screenHeight - 100.0f};
 }
 
-bool LoadPlayerFrames(AppContext* app) {
+bool LoadSpriteFrames(AppContext* app,
+                      std::array<std::array<SDL_Texture*, 4>, 4>& frames,
+                      const char* prefix) {
     constexpr std::array<const char*, 4> directions{"down", "left", "right", "up"};
     for (size_t direction = 0; direction < directions.size(); ++direction) {
-        for (size_t frame = 0; frame < app->playerFrames[direction].size(); ++frame) {
-            const std::string stem = std::string("player_") + directions[direction] + "_" + std::to_string(frame + 1);
+        for (size_t frame = 0; frame < frames[direction].size(); ++frame) {
+            const std::string stem = std::string(prefix) + "_" + directions[direction] + "_" + std::to_string(frame + 1);
             // Just try to open each possible file. (std::filesystem::exists can't see inside
             // the Android app package, but IMG_Load can, because it reads through SDL.)
             std::filesystem::path path;
@@ -389,17 +395,26 @@ bool LoadPlayerFrames(AppContext* app) {
                 }
                 SDL_UnlockSurface(rgba);
             }
-            app->playerFrames[direction][frame] = SDL_CreateTextureFromSurface(app->renderer, rgba);
+            frames[direction][frame] = SDL_CreateTextureFromSurface(app->renderer, rgba);
             SDL_DestroySurface(rgba);
-            if (!app->playerFrames[direction][frame]) {
-                SDL_Log("Could not create player texture %s: %s", path.string().c_str(), SDL_GetError());
+            if (!frames[direction][frame]) {
+                SDL_Log("Could not create %s texture %s: %s", prefix, path.string().c_str(), SDL_GetError());
                 return false;
             }
-            SDL_SetTextureBlendMode(app->playerFrames[direction][frame], SDL_BLENDMODE_BLEND);
-            SDL_SetTextureScaleMode(app->playerFrames[direction][frame], SDL_SCALEMODE_NEAREST);
+            SDL_SetTextureBlendMode(frames[direction][frame], SDL_BLENDMODE_BLEND);
+            SDL_SetTextureScaleMode(frames[direction][frame], SDL_SCALEMODE_NEAREST);
         }
     }
     return true;
+}
+
+void DestroySpriteFrames(std::array<std::array<SDL_Texture*, 4>, 4>& frames) {
+    for (auto& direction : frames) {
+        for (SDL_Texture*& frame : direction) {
+            if (frame) SDL_DestroyTexture(frame);
+            frame = nullptr;
+        }
+    }
 }
 
 void UpdatePlayerAnimation(AppContext* app, Vector2 movement, float deltaTime) {
@@ -507,15 +522,13 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
     SDL_SetRenderLogicalPresentation(app->renderer, screenWidth, screenHeight,
                                      SDL_LOGICAL_PRESENTATION_LETTERBOX);
 
-    // If the sprites can't be loaded, keep playing with the plain blue square instead of quitting.
-    if (!LoadPlayerFrames(app)) {
-        SDL_Log("Player sprites not loaded - drawing a plain square instead");
-        for (auto& direction : app->playerFrames) {
-            for (SDL_Texture*& frame : direction) {
-                if (frame) SDL_DestroyTexture(frame);
-                frame = nullptr;
-            }
-        }
+    if (!LoadSpriteFrames(app, app->playerFrames, "player")) {
+        SDL_Log("Player sprites could not be loaded");
+        DestroySpriteFrames(app->playerFrames);
+    }
+    if (!LoadSpriteFrames(app, app->enemyFrames, "enemy")) {
+        SDL_Log("Enemy sprites could not be loaded");
+        DestroySpriteFrames(app->enemyFrames);
     }
     int gamepadCount = 0;
     SDL_JoystickID* gamepads = SDL_GetGamepads(&gamepadCount);
@@ -785,6 +798,19 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             SendSnapshot(app);
         }
     }
+    // Animate enemies on both phones; guests use the current direction from the host snapshot.
+    for (Enemy& enemy : app->enemies) {
+        if (std::abs(enemy.direction.x) > std::abs(enemy.direction.y)) {
+            enemy.facing = enemy.direction.x < 0.0f ? Facing::Left : Facing::Right;
+        } else if (std::abs(enemy.direction.y) > 0.0001f) {
+            enemy.facing = enemy.direction.y < 0.0f ? Facing::Up : Facing::Down;
+        }
+        enemy.animationTimer += deltaTime;
+        while (enemy.animationTimer >= playerAnimationFrameTime) {
+            enemy.animationTimer -= playerAnimationFrameTime;
+            enemy.animationFrame = (enemy.animationFrame + 1) % 4;
+        }
+    }
 
     SDL_SetRenderDrawColor(app->renderer, 20, 24, 35, SDL_ALPHA_OPAQUE);
     SDL_RenderClear(app->renderer);
@@ -799,17 +825,21 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         DrawFilledRect(app->renderer, bullet.position.x - 4.0f, bullet.position.y - 4.0f, 8.0f, 8.0f);
     }
 
-    SDL_SetRenderDrawColor(app->renderer, 235, 115, 85, SDL_ALPHA_OPAQUE);
+    // Render only the enemy animation; the old red circle is a collision hitbox, not artwork.
     for (const Enemy& enemy : app->enemies) {
-        DrawCircle(app->renderer, enemy.position, enemyRadius);
+        const size_t direction = static_cast<size_t>(enemy.facing);
+        SDL_Texture* texture = app->enemyFrames[direction][enemy.animationFrame];
+        if (texture) {
+            constexpr float enemyDrawWidth = 42.0f;
+            constexpr float enemyDrawHeight = 62.0f;
+            const SDL_FRect rect{enemy.position.x - enemyDrawWidth * 0.5f,
+                                 enemy.position.y - enemyDrawHeight * 0.5f,
+                                 enemyDrawWidth, enemyDrawHeight};
+            SDL_RenderTexture(app->renderer, texture, nullptr, &rect);
+        }
     }
 
-    // Keep the original blue player as the joystick-controlled base, then overlay its directional sprite.
-    SDL_SetRenderDrawColor(app->renderer, 90, 190, 255, SDL_ALPHA_OPAQUE);
-    DrawFilledRect(app->renderer, app->player.x - playerSize * 0.5f,
-                   app->player.y - playerSize * 0.5f, playerSize, playerSize);
-
-    // The four numbered frames loop while moving; the first frame is the idle pose.
+    // The four numbered player frames loop while moving; frame 1 is used while idle.
     const size_t facingIndex = static_cast<size_t>(app->facing);
     SDL_Texture* playerTexture = app->playerFrames[facingIndex][app->animationFrame];
     const SDL_FRect playerRect{app->player.x - playerDrawWidth * 0.5f,
@@ -862,11 +892,8 @@ void SDL_AppQuit(void* appstate, SDL_AppResult) {
             MIX_DestroyAudio(app->music);
         }
         MIX_Quit();
-        for (const auto& direction : app->playerFrames) {
-            for (SDL_Texture* frame : direction) {
-                if (frame) SDL_DestroyTexture(frame);
-            }
-        }
+        DestroySpriteFrames(app->playerFrames);
+        DestroySpriteFrames(app->enemyFrames);
         SDL_DestroyRenderer(app->renderer);
         SDL_DestroyWindow(app->window);
         delete app;

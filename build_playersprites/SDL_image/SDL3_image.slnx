@@ -34,13 +34,9 @@
 	<Project Path="SDL3_image-shared.vcxproj" Type="8bc9ceb8-8b4a-11d0-8d11-00a0c91bc942" Id="8e3dd826-f5a5-3ea3-a29c-53591c682a9d">
 		<BuildDependency Project="../SDL/SDL3-shared.vcxproj"/>
 		<BuildDependency Project="../ZERO_CHECK.vcxproj"/>
-		<BuildDependency Project="external/libtiff-build/libtiff/tiff.vcxproj"/>
 	</Project>
 	<Project Path="../SDL/SDL_uclibc.vcxproj" Type="8bc9ceb8-8b4a-11d0-8d11-00a0c91bc942" Id="29e212f5-ad6d-3c4c-8df0-ca08909789a8">
 		<BuildDependency Project="../ZERO_CHECK.vcxproj"/>
 	</Project>
 	<Project Path="../ZERO_CHECK.vcxproj" Type="8bc9ceb8-8b4a-11d0-8d11-00a0c91bc942" Id="d9f1fad7-3bb8-33c5-85d5-e81b5708973d"/>
-	<Project Path="external/libtiff-build/libtiff/tiff.vcxproj" Type="8bc9ceb8-8b4a-11d0-8d11-00a0c91bc942" Id="f72511cd-4580-393e-99ba-b23e319d9acc">
-		<BuildDependency Project="../ZERO_CHECK.vcxproj"/>
-	</Project>
 </Solution>

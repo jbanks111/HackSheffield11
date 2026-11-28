@@ -91,7 +91,7 @@
   <PropertyGroup />
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\external\libtiff\libtiff;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL_image\external\libtiff-build\libtiff;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <AssemblerListingLocation>$(IntDir)</AssemblerListingLocation>
       <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
       <BufferSecurityCheck></BufferSecurityCheck>
@@ -112,16 +112,16 @@
       <TreatWChar_tAsBuiltInType></TreatWChar_tAsBuiltInType>
       <UseFullPaths>false</UseFullPaths>
       <WarningLevel>Level2</WarningLevel>
-      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;BUILD_SDL;SDL_BUILD_MAJOR_VERSION=3;SDL_BUILD_MINOR_VERSION=5;SDL_BUILD_MICRO_VERSION=0;USE_STBIMAGE;LOAD_ANI;SAVE_ANI=1;LOAD_GIF;SAVE_GIF=1;LOAD_JPG;SAVE_JPG=1;LOAD_LBM;LOAD_PCX;LOAD_PNG;SAVE_PNG=1;LOAD_PNM;LOAD_QOI;LOAD_SVG;LOAD_TGA;SAVE_TGA=1;LOAD_TIF;LOAD_TIF_DYNAMIC="tiffd.dll";LOAD_XCF;LOAD_XPM;LOAD_XV;CMAKE_INTDIR="Debug";DLL_EXPORT</PreprocessorDefinitions>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;BUILD_SDL;SDL_BUILD_MAJOR_VERSION=3;SDL_BUILD_MINOR_VERSION=5;SDL_BUILD_MICRO_VERSION=0;USE_STBIMAGE;LOAD_ANI;SAVE_ANI=1;LOAD_GIF;SAVE_GIF=1;LOAD_JPG;SAVE_JPG=1;LOAD_LBM;LOAD_PCX;LOAD_PNG;SAVE_PNG=1;LOAD_PNM;LOAD_QOI;LOAD_SVG;LOAD_TGA;SAVE_TGA=1;LOAD_XCF;LOAD_XPM;LOAD_XV;CMAKE_INTDIR="Debug";DLL_EXPORT</PreprocessorDefinitions>
       <ObjectFileName>$(IntDir)</ObjectFileName>
       <ScanSourceForModuleDependencies>false</ScanSourceForModuleDependencies>
     </ClCompile>
     <ResourceCompile>
-      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_DEBUG;_WINDOWS;BUILD_SDL;SDL_BUILD_MAJOR_VERSION=3;SDL_BUILD_MINOR_VERSION=5;SDL_BUILD_MICRO_VERSION=0;USE_STBIMAGE;LOAD_ANI;SAVE_ANI=1;LOAD_GIF;SAVE_GIF=1;LOAD_JPG;SAVE_JPG=1;LOAD_LBM;LOAD_PCX;LOAD_PNG;SAVE_PNG=1;LOAD_PNM;LOAD_QOI;LOAD_SVG;LOAD_TGA;SAVE_TGA=1;LOAD_TIF;LOAD_TIF_DYNAMIC=\"tiffd.dll\";LOAD_XCF;LOAD_XPM;LOAD_XV;CMAKE_INTDIR=\"Debug\";DLL_EXPORT</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\external\libtiff\libtiff;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL_image\external\libtiff-build\libtiff;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_DEBUG;_WINDOWS;BUILD_SDL;SDL_BUILD_MAJOR_VERSION=3;SDL_BUILD_MINOR_VERSION=5;SDL_BUILD_MICRO_VERSION=0;USE_STBIMAGE;LOAD_ANI;SAVE_ANI=1;LOAD_GIF;SAVE_GIF=1;LOAD_JPG;SAVE_JPG=1;LOAD_LBM;LOAD_PCX;LOAD_PNG;SAVE_PNG=1;LOAD_PNM;LOAD_QOI;LOAD_SVG;LOAD_TGA;SAVE_TGA=1;LOAD_XCF;LOAD_XPM;LOAD_XV;CMAKE_INTDIR=\"Debug\";DLL_EXPORT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
     <Midl>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\external\libtiff\libtiff;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL_image\external\libtiff-build\libtiff;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
       <HeaderFileName>%(Filename).h</HeaderFileName>
       <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
@@ -149,7 +149,7 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\external\libtiff\libtiff;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL_image\external\libtiff-build\libtiff;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <AssemblerListingLocation>$(IntDir)</AssemblerListingLocation>
       <BasicRuntimeChecks>Default</BasicRuntimeChecks>
       <BufferSecurityCheck></BufferSecurityCheck>
@@ -169,18 +169,18 @@
       <TreatWChar_tAsBuiltInType></TreatWChar_tAsBuiltInType>
       <UseFullPaths>false</UseFullPaths>
       <WarningLevel>Level2</WarningLevel>
-      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;BUILD_SDL;SDL_BUILD_MAJOR_VERSION=3;SDL_BUILD_MINOR_VERSION=5;SDL_BUILD_MICRO_VERSION=0;USE_STBIMAGE;LOAD_ANI;SAVE_ANI=1;LOAD_GIF;SAVE_GIF=1;LOAD_JPG;SAVE_JPG=1;LOAD_LBM;LOAD_PCX;LOAD_PNG;SAVE_PNG=1;LOAD_PNM;LOAD_QOI;LOAD_SVG;LOAD_TGA;SAVE_TGA=1;LOAD_TIF;LOAD_TIF_DYNAMIC="tiff.dll";LOAD_XCF;LOAD_XPM;LOAD_XV;CMAKE_INTDIR="Release";DLL_EXPORT</PreprocessorDefinitions>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;BUILD_SDL;SDL_BUILD_MAJOR_VERSION=3;SDL_BUILD_MINOR_VERSION=5;SDL_BUILD_MICRO_VERSION=0;USE_STBIMAGE;LOAD_ANI;SAVE_ANI=1;LOAD_GIF;SAVE_GIF=1;LOAD_JPG;SAVE_JPG=1;LOAD_LBM;LOAD_PCX;LOAD_PNG;SAVE_PNG=1;LOAD_PNM;LOAD_QOI;LOAD_SVG;LOAD_TGA;SAVE_TGA=1;LOAD_XCF;LOAD_XPM;LOAD_XV;CMAKE_INTDIR="Release";DLL_EXPORT</PreprocessorDefinitions>
       <ObjectFileName>$(IntDir)</ObjectFileName>
       <DebugInformationFormat>
       </DebugInformationFormat>
       <ScanSourceForModuleDependencies>false</ScanSourceForModuleDependencies>
     </ClCompile>
     <ResourceCompile>
-      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;BUILD_SDL;SDL_BUILD_MAJOR_VERSION=3;SDL_BUILD_MINOR_VERSION=5;SDL_BUILD_MICRO_VERSION=0;USE_STBIMAGE;LOAD_ANI;SAVE_ANI=1;LOAD_GIF;SAVE_GIF=1;LOAD_JPG;SAVE_JPG=1;LOAD_LBM;LOAD_PCX;LOAD_PNG;SAVE_PNG=1;LOAD_PNM;LOAD_QOI;LOAD_SVG;LOAD_TGA;SAVE_TGA=1;LOAD_TIF;LOAD_TIF_DYNAMIC=\"tiff.dll\";LOAD_XCF;LOAD_XPM;LOAD_XV;CMAKE_INTDIR=\"Release\";DLL_EXPORT</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\external\libtiff\libtiff;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL_image\external\libtiff-build\libtiff;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;BUILD_SDL;SDL_BUILD_MAJOR_VERSION=3;SDL_BUILD_MINOR_VERSION=5;SDL_BUILD_MICRO_VERSION=0;USE_STBIMAGE;LOAD_ANI;SAVE_ANI=1;LOAD_GIF;SAVE_GIF=1;LOAD_JPG;SAVE_JPG=1;LOAD_LBM;LOAD_PCX;LOAD_PNG;SAVE_PNG=1;LOAD_PNM;LOAD_QOI;LOAD_SVG;LOAD_TGA;SAVE_TGA=1;LOAD_XCF;LOAD_XPM;LOAD_XV;CMAKE_INTDIR=\"Release\";DLL_EXPORT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
     <Midl>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\external\libtiff\libtiff;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL_image\external\libtiff-build\libtiff;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
       <HeaderFileName>%(Filename).h</HeaderFileName>
       <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
@@ -208,7 +208,7 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">
     <ClCompile>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\external\libtiff\libtiff;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL_image\external\libtiff-build\libtiff;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <AssemblerListingLocation>$(IntDir)</AssemblerListingLocation>
       <BasicRuntimeChecks>Default</BasicRuntimeChecks>
       <BufferSecurityCheck></BufferSecurityCheck>
@@ -228,18 +228,18 @@
       <TreatWChar_tAsBuiltInType></TreatWChar_tAsBuiltInType>
       <UseFullPaths>false</UseFullPaths>
       <WarningLevel>Level2</WarningLevel>
-      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;BUILD_SDL;SDL_BUILD_MAJOR_VERSION=3;SDL_BUILD_MINOR_VERSION=5;SDL_BUILD_MICRO_VERSION=0;USE_STBIMAGE;LOAD_ANI;SAVE_ANI=1;LOAD_GIF;SAVE_GIF=1;LOAD_JPG;SAVE_JPG=1;LOAD_LBM;LOAD_PCX;LOAD_PNG;SAVE_PNG=1;LOAD_PNM;LOAD_QOI;LOAD_SVG;LOAD_TGA;SAVE_TGA=1;LOAD_TIF;LOAD_TIF_DYNAMIC="tiff.dll";LOAD_XCF;LOAD_XPM;LOAD_XV;CMAKE_INTDIR="MinSizeRel";DLL_EXPORT</PreprocessorDefinitions>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;BUILD_SDL;SDL_BUILD_MAJOR_VERSION=3;SDL_BUILD_MINOR_VERSION=5;SDL_BUILD_MICRO_VERSION=0;USE_STBIMAGE;LOAD_ANI;SAVE_ANI=1;LOAD_GIF;SAVE_GIF=1;LOAD_JPG;SAVE_JPG=1;LOAD_LBM;LOAD_PCX;LOAD_PNG;SAVE_PNG=1;LOAD_PNM;LOAD_QOI;LOAD_SVG;LOAD_TGA;SAVE_TGA=1;LOAD_XCF;LOAD_XPM;LOAD_XV;CMAKE_INTDIR="MinSizeRel";DLL_EXPORT</PreprocessorDefinitions>
       <ObjectFileName>$(IntDir)</ObjectFileName>
       <DebugInformationFormat>
       </DebugInformationFormat>
       <ScanSourceForModuleDependencies>false</ScanSourceForModuleDependencies>
     </ClCompile>
     <ResourceCompile>
-      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;BUILD_SDL;SDL_BUILD_MAJOR_VERSION=3;SDL_BUILD_MINOR_VERSION=5;SDL_BUILD_MICRO_VERSION=0;USE_STBIMAGE;LOAD_ANI;SAVE_ANI=1;LOAD_GIF;SAVE_GIF=1;LOAD_JPG;SAVE_JPG=1;LOAD_LBM;LOAD_PCX;LOAD_PNG;SAVE_PNG=1;LOAD_PNM;LOAD_QOI;LOAD_SVG;LOAD_TGA;SAVE_TGA=1;LOAD_TIF;LOAD_TIF_DYNAMIC=\"tiff.dll\";LOAD_XCF;LOAD_XPM;LOAD_XV;CMAKE_INTDIR=\"MinSizeRel\";DLL_EXPORT</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\external\libtiff\libtiff;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL_image\external\libtiff-build\libtiff;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;BUILD_SDL;SDL_BUILD_MAJOR_VERSION=3;SDL_BUILD_MINOR_VERSION=5;SDL_BUILD_MICRO_VERSION=0;USE_STBIMAGE;LOAD_ANI;SAVE_ANI=1;LOAD_GIF;SAVE_GIF=1;LOAD_JPG;SAVE_JPG=1;LOAD_LBM;LOAD_PCX;LOAD_PNG;SAVE_PNG=1;LOAD_PNM;LOAD_QOI;LOAD_SVG;LOAD_TGA;SAVE_TGA=1;LOAD_XCF;LOAD_XPM;LOAD_XV;CMAKE_INTDIR=\"MinSizeRel\";DLL_EXPORT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
     <Midl>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\external\libtiff\libtiff;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL_image\external\libtiff-build\libtiff;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
       <HeaderFileName>%(Filename).h</HeaderFileName>
       <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
@@ -267,7 +267,7 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">
     <ClCompile>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\external\libtiff\libtiff;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL_image\external\libtiff-build\libtiff;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <AssemblerListingLocation>$(IntDir)</AssemblerListingLocation>
       <BasicRuntimeChecks>Default</BasicRuntimeChecks>
       <BufferSecurityCheck></BufferSecurityCheck>
@@ -288,16 +288,16 @@
       <TreatWChar_tAsBuiltInType></TreatWChar_tAsBuiltInType>
       <UseFullPaths>false</UseFullPaths>
       <WarningLevel>Level2</WarningLevel>
-      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;BUILD_SDL;SDL_BUILD_MAJOR_VERSION=3;SDL_BUILD_MINOR_VERSION=5;SDL_BUILD_MICRO_VERSION=0;USE_STBIMAGE;LOAD_ANI;SAVE_ANI=1;LOAD_GIF;SAVE_GIF=1;LOAD_JPG;SAVE_JPG=1;LOAD_LBM;LOAD_PCX;LOAD_PNG;SAVE_PNG=1;LOAD_PNM;LOAD_QOI;LOAD_SVG;LOAD_TGA;SAVE_TGA=1;LOAD_TIF;LOAD_TIF_DYNAMIC="tiff.dll";LOAD_XCF;LOAD_XPM;LOAD_XV;CMAKE_INTDIR="RelWithDebInfo";DLL_EXPORT</PreprocessorDefinitions>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;BUILD_SDL;SDL_BUILD_MAJOR_VERSION=3;SDL_BUILD_MINOR_VERSION=5;SDL_BUILD_MICRO_VERSION=0;USE_STBIMAGE;LOAD_ANI;SAVE_ANI=1;LOAD_GIF;SAVE_GIF=1;LOAD_JPG;SAVE_JPG=1;LOAD_LBM;LOAD_PCX;LOAD_PNG;SAVE_PNG=1;LOAD_PNM;LOAD_QOI;LOAD_SVG;LOAD_TGA;SAVE_TGA=1;LOAD_XCF;LOAD_XPM;LOAD_XV;CMAKE_INTDIR="RelWithDebInfo";DLL_EXPORT</PreprocessorDefinitions>
       <ObjectFileName>$(IntDir)</ObjectFileName>
       <ScanSourceForModuleDependencies>false</ScanSourceForModuleDependencies>
     </ClCompile>
     <ResourceCompile>
-      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;BUILD_SDL;SDL_BUILD_MAJOR_VERSION=3;SDL_BUILD_MINOR_VERSION=5;SDL_BUILD_MICRO_VERSION=0;USE_STBIMAGE;LOAD_ANI;SAVE_ANI=1;LOAD_GIF;SAVE_GIF=1;LOAD_JPG;SAVE_JPG=1;LOAD_LBM;LOAD_PCX;LOAD_PNG;SAVE_PNG=1;LOAD_PNM;LOAD_QOI;LOAD_SVG;LOAD_TGA;SAVE_TGA=1;LOAD_TIF;LOAD_TIF_DYNAMIC=\"tiff.dll\";LOAD_XCF;LOAD_XPM;LOAD_XV;CMAKE_INTDIR=\"RelWithDebInfo\";DLL_EXPORT</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\external\libtiff\libtiff;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL_image\external\libtiff-build\libtiff;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;BUILD_SDL;SDL_BUILD_MAJOR_VERSION=3;SDL_BUILD_MINOR_VERSION=5;SDL_BUILD_MICRO_VERSION=0;USE_STBIMAGE;LOAD_ANI;SAVE_ANI=1;LOAD_GIF;SAVE_GIF=1;LOAD_JPG;SAVE_JPG=1;LOAD_LBM;LOAD_PCX;LOAD_PNG;SAVE_PNG=1;LOAD_PNM;LOAD_QOI;LOAD_SVG;LOAD_TGA;SAVE_TGA=1;LOAD_XCF;LOAD_XPM;LOAD_XV;CMAKE_INTDIR=\"RelWithDebInfo\";DLL_EXPORT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
     <Midl>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\external\libtiff\libtiff;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL_image\external\libtiff-build\libtiff;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
       <HeaderFileName>%(Filename).h</HeaderFileName>
       <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
@@ -420,10 +420,6 @@ if %errorlevel% neq 0 goto :VCEnd</Command>
     <ProjectReference Include="C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\SDL3-shared.vcxproj">
       <Project>{2F57B72D-1E6C-34DC-9103-B19746DDD26C}</Project>
       <Name>SDL3-shared</Name>
-    </ProjectReference>
-    <ProjectReference Include="C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL_image\external\libtiff-build\libtiff\tiff.vcxproj">
-      <Project>{F72511CD-4580-393E-99BA-B23E319D9ACC}</Project>
-      <Name>tiff</Name>
     </ProjectReference>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

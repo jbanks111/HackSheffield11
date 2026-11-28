@@ -211,7 +211,7 @@ if %errorlevel% neq 0 goto :VCEnd</Command>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
       <CopyToOutputDirectory>Never</CopyToOutputDirectory>
     </ProjectReference>
-    <ProjectReference Include="C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL_image\external\libtiff-build\ALL_BUILD.vcxproj">
+    <ProjectReference Include="C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\ALL_BUILD.vcxproj">
       <Project>{42244144-A33B-32C3-9E04-C5DFD0E2DB06}</Project>
       <Name>ALL_BUILD</Name>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>

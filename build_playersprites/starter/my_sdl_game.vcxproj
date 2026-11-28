@@ -86,7 +86,7 @@
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_mixer\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <AssemblerListingLocation>$(IntDir)</AssemblerListingLocation>
       <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
       <BufferSecurityCheck></BufferSecurityCheck>
@@ -113,10 +113,10 @@
     </ClCompile>
     <ResourceCompile>
       <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_DEBUG;_WINDOWS;CMAKE_INTDIR=\"Debug\"</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_mixer\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
     <Midl>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_mixer\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
       <HeaderFileName>%(Filename).h</HeaderFileName>
       <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
@@ -124,8 +124,10 @@
       <ProxyFileName>%(Filename)_p.c</ProxyFileName>
     </Midl>
     <PostBuildEvent>
-      <Message>Copying player animation frames</Message>
+      <Message></Message>
       <Command>setlocal
+"C:\Program Files\CMake\bin\cmake.exe" -E copy_if_different "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/starter/assets/music.mp3" "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/build_playersprites/Debug/music.mp3"
+if %errorlevel% neq 0 goto :cmEnd
 "C:\Program Files\CMake\bin\cmake.exe" -E copy_directory "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/starter/../player_tiles" "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/build_playersprites/Debug/player_tiles"
 if %errorlevel% neq 0 goto :cmEnd
 :cmEnd
@@ -136,7 +138,7 @@ exit /b %1
 if %errorlevel% neq 0 goto :VCEnd</Command>
     </PostBuildEvent>
     <Link>
-      <AdditionalDependencies>..\SDL_image\Debug\SDL3_image.lib;..\SDL\Debug\SDL3.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib</AdditionalDependencies>
+      <AdditionalDependencies>..\SDL_image\Debug\SDL3_image.lib;..\SDL_mixer\Debug\SDL3_mixer.lib;..\SDL\Debug\SDL3.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib</AdditionalDependencies>
       <AdditionalLibraryDirectories>%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <AdditionalOptions>%(AdditionalOptions) /machine:x64</AdditionalOptions>
       <DataExecutionPrevention></DataExecutionPrevention>
@@ -155,7 +157,7 @@ if %errorlevel% neq 0 goto :VCEnd</Command>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_mixer\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <AssemblerListingLocation>$(IntDir)</AssemblerListingLocation>
       <BasicRuntimeChecks>Default</BasicRuntimeChecks>
       <BufferSecurityCheck></BufferSecurityCheck>
@@ -183,10 +185,10 @@ if %errorlevel% neq 0 goto :VCEnd</Command>
     </ClCompile>
     <ResourceCompile>
       <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;CMAKE_INTDIR=\"Release\"</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_mixer\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
     <Midl>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_mixer\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
       <HeaderFileName>%(Filename).h</HeaderFileName>
       <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
@@ -194,8 +196,10 @@ if %errorlevel% neq 0 goto :VCEnd</Command>
       <ProxyFileName>%(Filename)_p.c</ProxyFileName>
     </Midl>
     <PostBuildEvent>
-      <Message>Copying player animation frames</Message>
+      <Message></Message>
       <Command>setlocal
+"C:\Program Files\CMake\bin\cmake.exe" -E copy_if_different "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/starter/assets/music.mp3" "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/build_playersprites/Release/music.mp3"
+if %errorlevel% neq 0 goto :cmEnd
 "C:\Program Files\CMake\bin\cmake.exe" -E copy_directory "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/starter/../player_tiles" "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/build_playersprites/Release/player_tiles"
 if %errorlevel% neq 0 goto :cmEnd
 :cmEnd
@@ -206,7 +210,7 @@ exit /b %1
 if %errorlevel% neq 0 goto :VCEnd</Command>
     </PostBuildEvent>
     <Link>
-      <AdditionalDependencies>..\SDL_image\Release\SDL3_image.lib;..\SDL\Release\SDL3.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib</AdditionalDependencies>
+      <AdditionalDependencies>..\SDL_image\Release\SDL3_image.lib;..\SDL_mixer\Release\SDL3_mixer.lib;..\SDL\Release\SDL3.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib</AdditionalDependencies>
       <AdditionalLibraryDirectories>%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <AdditionalOptions>%(AdditionalOptions) /machine:x64</AdditionalOptions>
       <DataExecutionPrevention></DataExecutionPrevention>
@@ -225,7 +229,7 @@ if %errorlevel% neq 0 goto :VCEnd</Command>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">
     <ClCompile>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_mixer\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <AssemblerListingLocation>$(IntDir)</AssemblerListingLocation>
       <BasicRuntimeChecks>Default</BasicRuntimeChecks>
       <BufferSecurityCheck></BufferSecurityCheck>
@@ -253,10 +257,10 @@ if %errorlevel% neq 0 goto :VCEnd</Command>
     </ClCompile>
     <ResourceCompile>
       <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;CMAKE_INTDIR=\"MinSizeRel\"</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_mixer\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
     <Midl>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_mixer\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
       <HeaderFileName>%(Filename).h</HeaderFileName>
       <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
@@ -264,8 +268,10 @@ if %errorlevel% neq 0 goto :VCEnd</Command>
       <ProxyFileName>%(Filename)_p.c</ProxyFileName>
     </Midl>
     <PostBuildEvent>
-      <Message>Copying player animation frames</Message>
+      <Message></Message>
       <Command>setlocal
+"C:\Program Files\CMake\bin\cmake.exe" -E copy_if_different "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/starter/assets/music.mp3" "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/build_playersprites/MinSizeRel/music.mp3"
+if %errorlevel% neq 0 goto :cmEnd
 "C:\Program Files\CMake\bin\cmake.exe" -E copy_directory "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/starter/../player_tiles" "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/build_playersprites/MinSizeRel/player_tiles"
 if %errorlevel% neq 0 goto :cmEnd
 :cmEnd
@@ -276,7 +282,7 @@ exit /b %1
 if %errorlevel% neq 0 goto :VCEnd</Command>
     </PostBuildEvent>
     <Link>
-      <AdditionalDependencies>..\SDL_image\MinSizeRel\SDL3_image.lib;..\SDL\MinSizeRel\SDL3.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib</AdditionalDependencies>
+      <AdditionalDependencies>..\SDL_image\MinSizeRel\SDL3_image.lib;..\SDL_mixer\MinSizeRel\SDL3_mixer.lib;..\SDL\MinSizeRel\SDL3.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib</AdditionalDependencies>
       <AdditionalLibraryDirectories>%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <AdditionalOptions>%(AdditionalOptions) /machine:x64</AdditionalOptions>
       <DataExecutionPrevention></DataExecutionPrevention>
@@ -295,7 +301,7 @@ if %errorlevel% neq 0 goto :VCEnd</Command>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">
     <ClCompile>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_mixer\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <AssemblerListingLocation>$(IntDir)</AssemblerListingLocation>
       <BasicRuntimeChecks>Default</BasicRuntimeChecks>
       <BufferSecurityCheck></BufferSecurityCheck>
@@ -322,10 +328,10 @@ if %errorlevel% neq 0 goto :VCEnd</Command>
     </ClCompile>
     <ResourceCompile>
       <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;CMAKE_INTDIR=\"RelWithDebInfo\"</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_mixer\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
     <Midl>
-      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_image\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL\include-revision;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL\include;C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\SDL_mixer\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
       <HeaderFileName>%(Filename).h</HeaderFileName>
       <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
@@ -333,8 +339,10 @@ if %errorlevel% neq 0 goto :VCEnd</Command>
       <ProxyFileName>%(Filename)_p.c</ProxyFileName>
     </Midl>
     <PostBuildEvent>
-      <Message>Copying player animation frames</Message>
+      <Message></Message>
       <Command>setlocal
+"C:\Program Files\CMake\bin\cmake.exe" -E copy_if_different "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/starter/assets/music.mp3" "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/build_playersprites/RelWithDebInfo/music.mp3"
+if %errorlevel% neq 0 goto :cmEnd
 "C:\Program Files\CMake\bin\cmake.exe" -E copy_directory "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/starter/../player_tiles" "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/build_playersprites/RelWithDebInfo/player_tiles"
 if %errorlevel% neq 0 goto :cmEnd
 :cmEnd
@@ -345,7 +353,7 @@ exit /b %1
 if %errorlevel% neq 0 goto :VCEnd</Command>
     </PostBuildEvent>
     <Link>
-      <AdditionalDependencies>..\SDL_image\RelWithDebInfo\SDL3_image.lib;..\SDL\RelWithDebInfo\SDL3.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib</AdditionalDependencies>
+      <AdditionalDependencies>..\SDL_image\RelWithDebInfo\SDL3_image.lib;..\SDL_mixer\RelWithDebInfo\SDL3_mixer.lib;..\SDL\RelWithDebInfo\SDL3.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib</AdditionalDependencies>
       <AdditionalLibraryDirectories>%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <AdditionalOptions>%(AdditionalOptions) /machine:x64</AdditionalOptions>
       <DataExecutionPrevention></DataExecutionPrevention>
@@ -421,6 +429,7 @@ if %errorlevel% neq 0 goto :VCEnd</Command>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\starter\src\main.cpp" />
+    <ClCompile Include="C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\starter\src\usb_link.cpp" />
   </ItemGroup>
   <ItemGroup />
   <ItemGroup>
@@ -437,6 +446,10 @@ if %errorlevel% neq 0 goto :VCEnd</Command>
     <ProjectReference Include="C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL_image\SDL3_image-shared.vcxproj">
       <Project>{8E3DD826-F5A5-3EA3-A29C-53591C682A9D}</Project>
       <Name>SDL3_image-shared</Name>
+    </ProjectReference>
+    <ProjectReference Include="C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\build_playersprites\SDL_mixer\SDL3_mixer-shared.vcxproj">
+      <Project>{1AD3CB60-9711-3532-BDF7-1AE2F348D6E6}</Project>
+      <Name>SDL3_mixer-shared</Name>
     </ProjectReference>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

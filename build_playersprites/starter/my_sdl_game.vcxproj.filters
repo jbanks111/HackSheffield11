@@ -4,6 +4,9 @@
     <ClCompile Include="C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\starter\src\main.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\starter\src\usb_link.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <CustomBuild Include="C:\Users\jdban\Desktop\Hacksheffield 11\HackSheffield11\starter\CMakeLists.txt" />
