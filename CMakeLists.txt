@@ -160,6 +160,14 @@ else()
     copy_helper("Inter-VariableFont.ttf")
     copy_helper("the_entertainer.ogg")
     copy_helper("gs_tiger.svg")
+
+    # Our game's background music: starter/assets/music.mp3 -> into the Android app
+    if (ANDROID)
+        add_custom_command(POST_BUILD
+            TARGET "${EXECUTABLE_NAME}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_LIST_DIR}/starter/assets/music.mp3" "${MOBILE_ASSETS_DIR}/music.mp3"
+        )
+    endif()
 endif()
 
 # set some extra configs for each platform

@@ -1,6 +1,9 @@
 ﻿#define SDL_MAIN_USE_CALLBACKS
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
+#include <SDL3_mixer/SDL_mixer.h>
+
+#include <string>
 
 #include <algorithm>
 #include <cmath>
@@ -73,6 +76,11 @@ struct AppContext {
     bool shootRequested = false;
     bool gamepadShootWasDown = false;
 
+    // Background music
+    MIX_Mixer* mixer = nullptr;
+    MIX_Track* musicTrack = nullptr;
+    MIX_Audio* music = nullptr;
+
     // The other phone's player (received over USB)
     Vector2 remotePlayer{};
     Vector2 remoteAim{1.0f, 0.0f};
@@ -112,6 +120,44 @@ void ReceiveRemotePlayer(AppContext* app) {
         offset += playerMessageSize;
     }
     app->receiveBuffer.erase(app->receiveBuffer.begin(), app->receiveBuffer.begin() + offset);
+}
+
+// Full path to a file we ship with the game (music, images...).
+// Android: files sit at the root of the app's assets. Desktop: next to the executable.
+std::string AssetPath(const char* fileName) {
+#ifdef __ANDROID__
+    return fileName;
+#else
+    const char* base = SDL_GetBasePath();
+    return std::string(base ? base : "") + fileName;
+#endif
+}
+
+// Start the background music, looping forever. If anything fails, the game just runs silently.
+void StartMusic(AppContext* app) {
+    if (!MIX_Init()) {
+        SDL_Log("MIX_Init failed: %s", SDL_GetError());
+        return;
+    }
+    app->mixer = MIX_CreateMixerDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr);
+    if (!app->mixer) {
+        SDL_Log("MIX_CreateMixerDevice failed: %s", SDL_GetError());
+        return;
+    }
+    // predecode = false: stream the mp3 instead of unpacking the whole song into memory
+    app->music = MIX_LoadAudio(app->mixer, AssetPath("music.mp3").c_str(), false);
+    if (!app->music) {
+        SDL_Log("Could not load music.mp3: %s", SDL_GetError());
+        return;
+    }
+    app->musicTrack = MIX_CreateTrack(app->mixer);
+    MIX_SetTrackAudio(app->musicTrack, app->music);
+    MIX_SetTrackGain(app->musicTrack, 0.6f); // 1.0 = full volume
+
+    SDL_PropertiesID options = SDL_CreateProperties();
+    SDL_SetNumberProperty(options, MIX_PROP_PLAY_LOOPS_NUMBER, -1); // -1 = loop forever
+    MIX_PlayTrack(app->musicTrack, options);
+    SDL_DestroyProperties(options);
 }
 
 bool HasRemotePlayer(const AppContext* app) {
@@ -193,7 +239,9 @@ void SpawnEnemy(AppContext* app) {
 SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
     // Touch controls have their own multi-finger events; avoid duplicate mouse events.
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+    // Phones: always landscape, so the joystick and shoot button stay where players expect.
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO)) {
         SDL_Log("SDL_Init failed: %s", SDL_GetError());
         return SDL_APP_FAILURE;
     }
@@ -227,6 +275,8 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
     }
     SDL_free(gamepads);
 
+    StartMusic(app);
+
     app->previousFrameTime = SDL_GetTicks();
     for (int i = 0; i < 3; ++i) {
         SpawnEnemy(app);
@@ -238,6 +288,10 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
 
 SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
     auto* app = static_cast<AppContext*>(appstate);
+
+    // Convert mouse and touch positions into our 960x640 game coordinates.
+    // This accounts for the black bars SDL adds on screens with a different shape (e.g. wide phones).
+    SDL_ConvertEventToRenderCoordinates(app->renderer, event);
 
     switch (event->type) {
     case SDL_EVENT_QUIT:
@@ -286,8 +340,8 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
         break;
 
     case SDL_EVENT_FINGER_DOWN: {
-        const float x = event->tfinger.x * screenWidth;
-        const float y = event->tfinger.y * screenHeight;
+        const float x = event->tfinger.x; // already in game coordinates (converted above)
+        const float y = event->tfinger.y;
         if (IsInsideCircle(x, y, StickCenter(), stickRadius + 24.0f) && !app->hasStickFinger) {
             app->hasStickFinger = true;
             app->stickFinger = event->tfinger.fingerID;
@@ -303,7 +357,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
 
     case SDL_EVENT_FINGER_MOTION:
         if (app->hasStickFinger && event->tfinger.fingerID == app->stickFinger) {
-            UpdateStick(app, event->tfinger.x * screenWidth, event->tfinger.y * screenHeight);
+            UpdateStick(app, event->tfinger.x, event->tfinger.y);
         }
         break;
 
@@ -524,6 +578,13 @@ void SDL_AppQuit(void* appstate, SDL_AppResult) {
         if (app->gamepad) {
             SDL_CloseGamepad(app->gamepad);
         }
+        if (app->mixer) {
+            MIX_DestroyMixer(app->mixer); // also stops and frees its tracks
+        }
+        if (app->music) {
+            MIX_DestroyAudio(app->music);
+        }
+        MIX_Quit();
         SDL_DestroyRenderer(app->renderer);
         SDL_DestroyWindow(app->window);
         delete app;
