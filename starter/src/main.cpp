@@ -11,9 +11,9 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <random>
-#include <string>
 #include <vector>
 
 #include "usb_link.h"
@@ -101,9 +101,22 @@ struct Enemy {
     float animationTimer = 0.0f;
 };
 
-// Hit points, invulnerability and respawn for one player. Index 0 = host player, 1 = guest player.
+enum class ScreenState : uint8_t {
+    Start,
+    Playing,
+};
+
+struct ScoreEntry {
+    int p1Kills = 0;
+    int p2Kills = 0;
+};
+
+constexpr size_t maxLeaderboardEntries = 10;
+
+// Hit points, invulnerability, kills and respawn for one player. Index 0 = host player, 1 = guest player.
 struct PlayerStatus {
     int hp = playerMaxHp;
+    int kills = 0;
     float invulnerable = 0.0f;
     float respawn = 0.0f;
     int ammo = playerAmmoCapacity;
@@ -212,6 +225,10 @@ struct AppContext {
     int enemiesSpawned = 0;   // how many of this level's enemies have appeared so far
     float waveTimer = 1.0f;   // short delay before the first wave
     bool levelComplete = false;
+
+    ScreenState screen = ScreenState::Start;
+    std::vector<ScoreEntry> leaderboard; // most recent 10 completed runs
+    bool scoreRecorded = false;
 };
 
 // Am I the phone that runs the game (enemies, bullets, hits)?
@@ -287,6 +304,76 @@ void UpdateAmmo(PlayerStatus& status, float deltaTime) {
     }
 }
 
+void BuildKaniksuLevel(AppContext* app);
+
+std::string LeaderboardPath() {
+    char* prefPath = SDL_GetPrefPath("HackSheffield", "RubyRidge");
+    if (!prefPath) {
+        return "leaderboard.txt";
+    }
+    const std::string path = std::string(prefPath) + "leaderboard.txt";
+    SDL_free(prefPath);
+    return path;
+}
+
+void LoadLeaderboard(AppContext* app) {
+    app->leaderboard.clear();
+    std::ifstream in(LeaderboardPath());
+    int p1Kills = 0;
+    int p2Kills = 0;
+    while (in >> p1Kills >> p2Kills) {
+        app->leaderboard.push_back({std::max(0, p1Kills), std::max(0, p2Kills)});
+        if (app->leaderboard.size() >= maxLeaderboardEntries) {
+            break;
+        }
+    }
+}
+
+void SaveLeaderboard(const AppContext* app) {
+    std::ofstream out(LeaderboardPath(), std::ios::trunc);
+    if (!out) {
+        SDL_Log("Could not save leaderboard to %s", LeaderboardPath().c_str());
+        return;
+    }
+    for (const ScoreEntry& entry : app->leaderboard) {
+        out << entry.p1Kills << ' ' << entry.p2Kills << '\n';
+    }
+}
+
+void RecordLeaderboardScore(AppContext* app, int p1Kills, int p2Kills) {
+    app->leaderboard.insert(app->leaderboard.begin(), {std::max(0, p1Kills), std::max(0, p2Kills)});
+    if (app->leaderboard.size() > maxLeaderboardEntries) {
+        app->leaderboard.resize(maxLeaderboardEntries);
+    }
+    SaveLeaderboard(app);
+}
+
+void StartNewRun(AppContext* app) {
+    app->players = {};
+    app->enemies.clear();
+    app->bullets.clear();
+    BuildKaniksuLevel(app);
+    app->player = {screenWidth * 0.5f, screenHeight * 0.5f};
+    app->aimDirection = {1.0f, 0.0f};
+    app->facing = Facing::Down;
+    app->animationFrame = 0;
+    app->animationTimer = 0.0f;
+    app->enemiesSpawned = 0;
+    app->waveTimer = 1.0f;
+    app->levelComplete = false;
+    app->scoreRecorded = false;
+    app->fireTimer = 0.0f;
+    app->shootRequested = false;
+    app->shootHeld = false;
+    app->draggingStick = false;
+    app->draggingAimStick = false;
+    app->hasStickFinger = false;
+    app->hasAimFinger = false;
+    app->stickInput = {};
+    app->aimStickInput = {};
+    app->screen = ScreenState::Playing;
+}
+
 // ============================================================================
 // USB messages
 //
@@ -295,7 +382,8 @@ void UpdateAmmo(PlayerStatus& status, float deltaTime) {
 //
 //   Player   (both ways)     position, aim, facing, walk frame, ammo/reload state
 //   Fire     (guest -> host) "I pressed shoot": x, y, aimX, aimY
-//   Snapshot (host -> guest) every enemy and bullet, so the guest draws exactly what the host has
+//   Snapshot (host -> guest) screen state, players, obstacles, enemies and bullets
+//   Start    (guest -> host) "Start a new run"
 //
 // The host is in charge: only it moves enemies and bullets and decides hits.
 // That way both screens always agree (important later for enemy bullets and lives).
@@ -305,10 +393,11 @@ enum MessageType : uint8_t {
     messageFire = 2,
     messageSnapshot = 3,
     messageHello = 4,    // "I'm running protocol version N" - sent every second
+    messageStart = 5,
 };
 
 // Bump this whenever any message layout changes, so mismatched builds are spotted on screen.
-constexpr uint8_t protocolVersion = 4;
+constexpr uint8_t protocolVersion = 5;
 constexpr uint8_t messageMarker = 0xA5;
 constexpr size_t maxMessageLength = 32768;
 
@@ -396,9 +485,16 @@ void SendFire(const AppContext* app) {
     SendMessage(messageFire, w);
 }
 
+void SendStart() {
+    MessageWriter w;
+    SendMessage(messageStart, w);
+}
+
 void SendSnapshot(const AppContext* app) {
     MessageWriter w;
-    // Both players' health
+    w.U8(static_cast<uint8_t>(app->screen));
+    w.U8(app->levelComplete ? 1 : 0);
+    // Both players' health, ammo, and kills
     for (const PlayerStatus& status : app->players) {
         w.U8(static_cast<uint8_t>(std::max(status.hp, 0)));
         w.U8(status.invulnerable > 0.0f ? 1 : 0);
@@ -407,6 +503,7 @@ void SendSnapshot(const AppContext* app) {
         w.U8(status.ammoReloading ? 1 : 0);
         w.U16(static_cast<uint16_t>(std::clamp(status.ammoReloadDelayLeft, 0.0f, ammoReloadDelay) * 1000.0f));
         w.U16(static_cast<uint16_t>(std::clamp(status.ammoRegenTimer, 0.0f, ammoRegenInterval) * 1000.0f));
+        w.U16(static_cast<uint16_t>(std::max(status.kills, 0)));
     }
     // Trees and rocks
     w.U16(static_cast<uint16_t>(app->obstacles.size()));
@@ -461,15 +558,23 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
     } else if (type == messageHello) {
         const uint8_t version = r.U8();
         if (r.ok) app->otherProtocol = version;
+    } else if (type == messageStart && IsInCharge()) {
+        if (app->screen == ScreenState::Start) {
+            StartNewRun(app);
+        }
     } else if (type == messageFire && IsInCharge()) {
         // The guest pressed shoot: the host creates the bullet.
         const Vector2 position = r.Vec();
         const Vector2 aim = r.Vec();
-        if (r.ok && ConsumeAmmo(app, ownerGuestPlayer)) {
+        if (r.ok && app->screen == ScreenState::Playing && ConsumeAmmo(app, ownerGuestPlayer)) {
             FirePlayerWeapon(app, position, aim, ownerGuestPlayer);
         }
     } else if (type == messageSnapshot && !IsInCharge()) {
         // The host's view of the world replaces ours.
+        const uint8_t remoteScreenRaw = r.U8();
+        const ScreenState remoteScreen = remoteScreenRaw == static_cast<uint8_t>(ScreenState::Playing)
+            ? ScreenState::Playing : ScreenState::Start;
+        const bool remoteLevelComplete = r.U8() != 0;
         std::array<PlayerStatus, 2> players{};
         for (PlayerStatus& status : players) {
             status.hp = r.U8();
@@ -479,6 +584,7 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
             status.ammoReloading = r.U8() != 0;
             status.ammoReloadDelayLeft = r.U16() / 1000.0f;
             status.ammoRegenTimer = r.U16() / 1000.0f;
+            status.kills = r.U16();
         }
         std::vector<Obstacle> obstacles(r.U16());
         for (Obstacle& obstacle : obstacles) {
@@ -503,6 +609,20 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
             bullet.owner = r.U8();
         }
         if (r.ok) {
+            if (app->screen == ScreenState::Playing && remoteScreen == ScreenState::Start
+                && remoteLevelComplete && !app->scoreRecorded) {
+                RecordLeaderboardScore(app, players[ownerHostPlayer].kills, players[ownerGuestPlayer].kills);
+                app->scoreRecorded = true;
+            }
+            if (app->screen == ScreenState::Start && remoteScreen == ScreenState::Playing) {
+                app->player = {screenWidth * 0.5f, screenHeight * 0.5f};
+                app->aimDirection = {1.0f, 0.0f};
+                app->scoreRecorded = false;
+                app->shootRequested = false;
+                app->shootHeld = false;
+            }
+            app->screen = remoteScreen;
+            app->levelComplete = remoteLevelComplete;
             app->players = players;
             app->obstacles = std::move(obstacles);
             app->enemies = std::move(enemies);
@@ -537,7 +657,7 @@ void ProcessIncomingMessages(AppContext* app) {
         const uint8_t marker = buffer[offset];
         const uint8_t type = buffer[offset + 1];
         const size_t length = buffer[offset + 2] | (buffer[offset + 3] << 8);
-        if (marker != messageMarker || type < messagePlayer || type > messageHello || length > maxMessageLength) {
+        if (marker != messageMarker || type < messagePlayer || type > messageStart || length > maxMessageLength) {
             ++offset;
             app->countBad++;
             continue;
@@ -994,6 +1114,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
     // The first scene: Kaniksu National Forest
     LoadSceneArt(app, "kaniksu");
     BuildKaniksuLevel(app);
+    LoadLeaderboard(app);
 
     // If sprites can't be loaded, the game keeps going and draws plain shapes instead.
     if (!LoadSpriteFrames(app, app->playerFrames, "player")) {
@@ -1023,12 +1144,72 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
     return SDL_APP_CONTINUE;
 }
 
+constexpr SDL_FRect StartButtonRect() {
+    return {screenWidth * 0.5f - 120.0f, screenHeight - 125.0f, 240.0f, 56.0f};
+}
+
+bool IsInsideRect(float x, float y, const SDL_FRect& rect) {
+    return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h;
+}
+
+void TriggerStart(AppContext* app) {
+    if (IsInCharge()) {
+        StartNewRun(app);
+    } else if (usb::isConnected()) {
+        SendStart();
+    }
+}
+
 SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
     auto* app = static_cast<AppContext*>(appstate);
 
     // Convert mouse and touch positions into our 960x640 game coordinates.
     // This accounts for the black bars SDL adds on screens with a different shape (e.g. wide phones).
     SDL_ConvertEventToRenderCoordinates(app->renderer, event);
+
+    if (app->screen == ScreenState::Start) {
+        switch (event->type) {
+        case SDL_EVENT_QUIT:
+            return SDL_APP_SUCCESS;
+        case SDL_EVENT_KEY_DOWN:
+            if (event->key.key == SDLK_ESCAPE) {
+                return SDL_APP_SUCCESS;
+            }
+            if (!event->key.repeat && (event->key.key == SDLK_SPACE || event->key.key == SDLK_RETURN)) {
+                TriggerStart(app);
+            }
+            break;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            if (event->button.button == SDL_BUTTON_LEFT
+                && IsInsideRect(event->button.x, event->button.y, StartButtonRect())) {
+                TriggerStart(app);
+            }
+            break;
+        case SDL_EVENT_FINGER_DOWN:
+            if (IsInsideRect(event->tfinger.x, event->tfinger.y, StartButtonRect())) {
+                TriggerStart(app);
+            }
+            break;
+        case SDL_EVENT_GAMEPAD_ADDED:
+            if (!app->gamepad) {
+                app->gamepad = SDL_OpenGamepad(event->gdevice.which);
+            }
+            break;
+        case SDL_EVENT_GAMEPAD_REMOVED:
+            if (app->gamepad && SDL_GetGamepadID(app->gamepad) == event->gdevice.which) {
+                SDL_CloseGamepad(app->gamepad);
+                app->gamepad = nullptr;
+                app->gamepadShootWasDown = false;
+            }
+            break;
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+            if (event->gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) {
+                TriggerStart(app);
+            }
+            break;
+        }
+        return SDL_APP_CONTINUE;
+    }
 
     switch (event->type) {
     case SDL_EVENT_QUIT:
@@ -1277,6 +1458,9 @@ void UpdateWorld(AppContext* app, float deltaTime) {
                 if (enemy.hp > 0 && Distance(bullet.position, enemy.position) < enemyRadius + 5.0f) {
                     enemy.hp -= 1;
                     enemy.hitFlash = hitFlashTime;
+                    if (enemy.hp <= 0 && bullet.owner < app->players.size()) {
+                        app->players[bullet.owner].kills += 1;
+                    }
                     bulletGone[b] = true;
                     break;
                 }
@@ -1336,6 +1520,85 @@ void DrawHealthBar(SDL_Renderer* renderer, Vector2 center, float width, float fr
 void DrawTextCentered(SDL_Renderer* renderer, float centerX, float y, const char* text) {
     const float width = static_cast<float>(std::strlen(text)) * SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE;
     SDL_RenderDebugText(renderer, centerX - width * 0.5f, y, text);
+}
+
+void DrawTextCenteredScaled(SDL_Renderer* renderer, float centerX, float y, float scale, const char* text) {
+    SDL_SetRenderScale(renderer, scale, scale);
+    DrawTextCentered(renderer, centerX / scale, y / scale, text);
+    SDL_SetRenderScale(renderer, 1.0f, 1.0f);
+}
+
+void DrawStartScreen(AppContext* app) {
+    SDL_Renderer* renderer = app->renderer;
+    if (app->sceneArt.background) {
+        SDL_RenderTexture(renderer, app->sceneArt.background, nullptr, nullptr);
+    } else {
+        SDL_SetRenderDrawColor(renderer, 38, 52, 32, SDL_ALPHA_OPAQUE);
+        SDL_RenderClear(renderer);
+    }
+
+    // Dark translucent backdrop for readability
+    SDL_SetRenderDrawColor(renderer, 12, 16, 20, 205);
+    DrawFilledRect(renderer, 0.0f, 0.0f, screenWidth, screenHeight);
+
+    SDL_SetRenderDrawColor(renderer, 255, 215, 110, SDL_ALPHA_OPAQUE);
+    DrawTextCenteredScaled(renderer, screenWidth * 0.5f, 38.0f, 3.0f, "RUBY RIDGE");
+
+    // Leaderboard panel
+    constexpr float panelX = 180.0f;
+    constexpr float panelY = 105.0f;
+    constexpr float panelW = 600.0f;
+    constexpr float panelH = 380.0f;
+    SDL_SetRenderDrawColor(renderer, 22, 28, 36, 235);
+    DrawFilledRect(renderer, panelX, panelY, panelW, panelH);
+    SDL_SetRenderDrawColor(renderer, 95, 115, 140, SDL_ALPHA_OPAQUE);
+    const SDL_FRect panelBorder{panelX, panelY, panelW, panelH};
+    SDL_RenderRect(renderer, &panelBorder);
+
+    SDL_SetRenderDrawColor(renderer, 255, 203, 89, SDL_ALPHA_OPAQUE);
+    DrawTextCenteredScaled(renderer, screenWidth * 0.5f, panelY + 18.0f, 1.5f, "LEADERBOARD (TOP 10 LAST SCORES)");
+
+    SDL_SetRenderDrawColor(renderer, 175, 190, 210, SDL_ALPHA_OPAQUE);
+    DrawTextCentered(renderer, screenWidth * 0.5f, panelY + 56.0f,
+                     "RANK      PLAYER 1 KILLS      PLAYER 2 KILLS      TOTAL");
+    SDL_SetRenderDrawColor(renderer, 70, 85, 105, SDL_ALPHA_OPAQUE);
+    SDL_RenderLine(renderer, panelX + 24.0f, panelY + 72.0f, panelX + panelW - 24.0f, panelY + 72.0f);
+
+    if (app->leaderboard.empty()) {
+        SDL_SetRenderDrawColor(renderer, 160, 170, 185, SDL_ALPHA_OPAQUE);
+        DrawTextCentered(renderer, screenWidth * 0.5f, panelY + 190.0f, "NO GAMES COMPLETED YET");
+    } else {
+        std::vector<ScoreEntry> ranked = app->leaderboard;
+        std::stable_sort(ranked.begin(), ranked.end(), [](const ScoreEntry& a, const ScoreEntry& b) {
+            return (a.p1Kills + a.p2Kills) > (b.p1Kills + b.p2Kills);
+        });
+        for (size_t i = 0; i < ranked.size() && i < maxLeaderboardEntries; ++i) {
+            const ScoreEntry& entry = ranked[i];
+            const int total = entry.p1Kills + entry.p2Kills;
+            char row[96];
+            SDL_snprintf(row, sizeof(row), "#%2zu            %3d                %3d             %3d",
+                         i + 1, entry.p1Kills, entry.p2Kills, total);
+            if (i == 0) {
+                SDL_SetRenderDrawColor(renderer, 255, 220, 100, SDL_ALPHA_OPAQUE);
+            } else {
+                SDL_SetRenderDrawColor(renderer, 225, 232, 240, SDL_ALPHA_OPAQUE);
+            }
+            DrawTextCentered(renderer, screenWidth * 0.5f, panelY + 88.0f + static_cast<float>(i) * 28.0f, row);
+        }
+    }
+
+    // Start button
+    const SDL_FRect button = StartButtonRect();
+    SDL_SetRenderDrawColor(renderer, 58, 145, 88, SDL_ALPHA_OPAQUE);
+    SDL_RenderFillRect(renderer, &button);
+    SDL_SetRenderDrawColor(renderer, 140, 235, 165, SDL_ALPHA_OPAQUE);
+    SDL_RenderRect(renderer, &button);
+    SDL_SetRenderDrawColor(renderer, 255, 255, 255, SDL_ALPHA_OPAQUE);
+    DrawTextCenteredScaled(renderer, button.x + button.w * 0.5f, button.y + 16.0f, 2.0f, "START");
+
+    SDL_SetRenderDrawColor(renderer, 180, 195, 210, SDL_ALPHA_OPAQUE);
+    DrawTextCentered(renderer, screenWidth * 0.5f, button.y + button.h + 14.0f,
+                     IsInCharge() ? "TAP START OR PRESS SPACE / ENTER" : "TAP START OR WAIT FOR HOST TO START");
 }
 
 // Flashing while invulnerable after a hit.
@@ -1503,12 +1766,22 @@ void DrawWorld(AppContext* app) {
     }
     
 
-    // HUD: local ammo counter sits below health; partner status follows below it.
+    // HUD: local ammo and kills sit below health; partner status follows below it.
     DrawHearts(renderer, screenWidth - 10.0f, 10.0f, me, 230, 60, 60);
     DrawAmmoIndicator(renderer, screenWidth - 55.0f, 28.0f, me, 255, 203, 89);
+    {
+        char killText[32];
+        SDL_snprintf(killText, sizeof(killText), "P%d KILLS %d", MyOwnerId() + 1, me.kills);
+        SDL_SetRenderDrawColor(renderer, 255, 220, 140, SDL_ALPHA_OPAQUE);
+        DrawTextCentered(renderer, screenWidth - 55.0f, 40.0f, killText);
+    }
     if (HasRemotePlayer(app)) {
-        DrawHearts(renderer, screenWidth - 10.0f, 48.0f, partner, 110, 230, 120);
-        DrawAmmoIndicator(renderer, screenWidth - 55.0f, 66.0f, partner, 150, 240, 160);
+        DrawHearts(renderer, screenWidth - 10.0f, 58.0f, partner, 110, 230, 120);
+        DrawAmmoIndicator(renderer, screenWidth - 55.0f, 76.0f, partner, 150, 240, 160);
+        char killText[32];
+        SDL_snprintf(killText, sizeof(killText), "P%d KILLS %d", partnerId + 1, partner.kills);
+        SDL_SetRenderDrawColor(renderer, 150, 240, 160, SDL_ALPHA_OPAQUE);
+        DrawTextCentered(renderer, screenWidth - 55.0f, 88.0f, killText);
     }
     if (!me.IsAlive()) {
         char text[64];
@@ -1518,11 +1791,40 @@ void DrawWorld(AppContext* app) {
     }
 }
 
+void DrawUsbDiagnostics(const AppContext* app) {
+    SDL_SetRenderDrawColor(app->renderer, 200, 210, 230, SDL_ALPHA_OPAQUE);
+    SDL_RenderDebugText(app->renderer, 10.0f, 10.0f, usb::status().c_str());
+    if (usb::isConnected()) {
+        char line[128];
+        SDL_snprintf(line, sizeof(line), "v%d other:v%d  in/s: player %d world %d  junk %d  rejected %d",
+                     protocolVersion, app->otherProtocol, app->ratePlayer, app->rateSnapshot,
+                     app->totalBad, app->totalRejected);
+        SDL_RenderDebugText(app->renderer, 10.0f, 22.0f, line);
+        if (app->otherProtocol >= 0 && app->otherProtocol != protocolVersion) {
+            SDL_SetRenderDrawColor(app->renderer, 255, 90, 90, SDL_ALPHA_OPAQUE);
+            DrawTextCentered(app->renderer, screenWidth * 0.5f, screenHeight * 0.5f - 90.0f,
+                             "OTHER PHONE HAS A DIFFERENT BUILD - install the same build on both");
+        }
+    }
+}
+
 SDL_AppResult SDL_AppIterate(void* appstate) {
     auto* app = static_cast<AppContext*>(appstate);
     const Uint64 now = SDL_GetTicks();
     const float deltaTime = std::min(static_cast<float>(now - app->previousFrameTime) / 1000.0f, 0.05f);
     app->previousFrameTime = now;
+
+    if (app->screen == ScreenState::Start) {
+        SendMyPlayer(app);
+        ProcessIncomingMessages(app);
+        if (IsInCharge() && usb::isConnected()) {
+            SendSnapshot(app);
+        }
+        DrawStartScreen(app);
+        DrawUsbDiagnostics(app);
+        SDL_RenderPresent(app->renderer);
+        return SDL_APP_CONTINUE;
+    }
 
     Vector2 movement = app->stickInput;
     const bool* keys = SDL_GetKeyboardState(nullptr);
@@ -1596,9 +1898,20 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     // The guest just draws the latest snapshot from the host.
     if (IsInCharge()) {
         UpdateWorld(app, deltaTime);
+        if (app->levelComplete && !app->scoreRecorded) {
+            RecordLeaderboardScore(app, app->players[ownerHostPlayer].kills, app->players[ownerGuestPlayer].kills);
+            app->scoreRecorded = true;
+            app->screen = ScreenState::Start;
+        }
         if (usb::isConnected()) {
             SendSnapshot(app);
         }
+    }
+    if (app->screen == ScreenState::Start) {
+        DrawStartScreen(app);
+        DrawUsbDiagnostics(app);
+        SDL_RenderPresent(app->renderer);
+        return SDL_APP_CONTINUE;
     }
 
     UpdateEffects(app, deltaTime);
@@ -1617,22 +1930,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     }
 
     DrawWorld(app);
-
-    // USB status in the top-left corner, with live link diagnostics underneath.
-    SDL_SetRenderDrawColor(app->renderer, 200, 210, 230, SDL_ALPHA_OPAQUE);
-    SDL_RenderDebugText(app->renderer, 10.0f, 10.0f, usb::status().c_str());
-    if (usb::isConnected()) {
-        char line[128];
-        SDL_snprintf(line, sizeof(line), "v%d other:v%d  in/s: player %d world %d  junk %d  rejected %d",
-                     protocolVersion, app->otherProtocol, app->ratePlayer, app->rateSnapshot,
-                     app->totalBad, app->totalRejected);
-        SDL_RenderDebugText(app->renderer, 10.0f, 22.0f, line);
-        if (app->otherProtocol >= 0 && app->otherProtocol != protocolVersion) {
-            SDL_SetRenderDrawColor(app->renderer, 255, 90, 90, SDL_ALPHA_OPAQUE);
-            DrawTextCentered(app->renderer, screenWidth * 0.5f, screenHeight * 0.5f - 90.0f,
-                             "OTHER PHONE HAS A DIFFERENT BUILD - install the same build on both");
-        }
-    }
+    DrawUsbDiagnostics(app);
 
     // Left joystick moves; the right joystick aims and fires, with a center tap for auto-aim.
     const Vector2 stickCenter = StickCenter();
