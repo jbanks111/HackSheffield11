@@ -507,7 +507,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
     }
 
     auto* app = new AppContext{};
-    app->window = SDL_CreateWindow("My SDL Game", screenWidth, screenHeight,
+    app->window = SDL_CreateWindow("Ruby Ridge", screenWidth, screenHeight,
                                    SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!app->window) {
         SDL_Log("SDL_CreateWindow failed: %s", SDL_GetError());

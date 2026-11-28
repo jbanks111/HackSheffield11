@@ -71,8 +71,9 @@
 
          An example Java class can be found in README-android.md
     -->
-    <application android:label="@string/app_name"
-        android:icon="@mipmap/ic_launcher"
+    <application android:label="@string/ruby_ridge_app_name"
+        android:icon="@mipmap/ruby_ridge_icon"
+        android:roundIcon="@mipmap/ruby_ridge_icon"
         android:allowBackup="true"
         android:theme="@style/AppTheme"
         android:enableOnBackInvokedCallback="false"
@@ -84,7 +85,7 @@
 
         <!-- GameActivity = SDLActivity + our USB link (android/java/org/libsdl/app/GameActivity.java) -->
         <activity android:name="GameActivity"
-            android:label="@string/app_name"
+            android:label="@string/ruby_ridge_app_name"
             android:alwaysRetainTaskState="true"
             android:launchMode="singleInstance"
             android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
