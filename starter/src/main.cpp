@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -23,14 +24,18 @@ constexpr int screenHeight = 640;
 constexpr float playerSize = 28.0f;
 constexpr float playerSpeed = 260.0f;
 constexpr float bulletSpeed = 460.0f;
+constexpr int shotgunPelletCount = 5;
+constexpr float shotgunSpreadRadians = 0.62f;
 constexpr float stickRadius = 62.0f;
 constexpr float stickDeadZone = 8.0f;
-constexpr float shootButtonRadius = 42.0f;
 constexpr float enemyRadius = 16.0f;
 constexpr float fireInterval = 0.22f;
 constexpr float playerAnimationFrameTime = 0.12f;
 constexpr float playerDrawWidth = 46.0f;
 constexpr float playerDrawHeight = 68.0f;
+constexpr int enemiesPerWave = 3;
+constexpr int totalEnemiesLevel1 = 12;   // 4 waves of 3
+constexpr float timeBetweenWaves = 2.0f; // pause after a wave is cleared
 
 enum class Facing : size_t {
     Down,
@@ -59,6 +64,9 @@ float Length(Vector2 value) {
 // ---- Combat tuning (change these freely) ----
 constexpr int playerMaxHp = 5;
 constexpr int enemyMaxHp = 3;
+constexpr int playerAmmoCapacity = 10;
+constexpr float ammoReloadDelay = 2.0f;
+constexpr float ammoRegenInterval = 0.25f;
 constexpr float playerHitRadius = 14.0f;
 constexpr float playerInvulnerableTime = 1.0f; // after being hit
 constexpr float playerRespawnTime = 4.0f;      // when knocked out
@@ -98,6 +106,10 @@ struct PlayerStatus {
     int hp = playerMaxHp;
     float invulnerable = 0.0f;
     float respawn = 0.0f;
+    int ammo = playerAmmoCapacity;
+    bool ammoReloading = false;
+    float ammoReloadDelayLeft = 0.0f;
+    float ammoRegenTimer = 0.0f;
     bool IsAlive() const { return hp > 0; }
 };
 
@@ -185,12 +197,15 @@ struct AppContext {
     std::array<std::array<SDL_Texture*, 4>, 4> playerFrames{};
     std::array<std::array<SDL_Texture*, 4>, 4> player2Frames{};
     std::array<std::array<SDL_Texture*, 4>, 4> enemyFrames{};
+    SDL_Texture* rifleTexture = nullptr;
+    SDL_Texture* shotgunTexture = nullptr;
     Facing facing = Facing::Down;
     size_t animationFrame = 0;
     float animationTimer = 0.0f;
     Vector2 player{screenWidth * 0.5f, screenHeight * 0.5f};
     Vector2 aimDirection{1.0f, 0.0f};
     Vector2 stickInput{};
+    Vector2 aimStickInput{};
     std::vector<Bullet> bullets;
     std::vector<Enemy> enemies;
     std::vector<Obstacle> obstacles;
@@ -201,10 +216,12 @@ struct AppContext {
     float enemySpawnTimer = 0.0f;
     float fireTimer = 0.0f;
     SDL_FingerID stickFinger = 0;
-    SDL_FingerID shootFinger = 0;
+    SDL_FingerID aimFinger = 0;
     bool draggingStick = false;
+    bool draggingAimStick = false;
     bool hasStickFinger = false;
-    bool hasShootFinger = false;
+    bool hasAimFinger = false;
+    bool aimTapCandidate = false;
     bool shootHeld = false;
     bool shootRequested = false;
     bool gamepadShootWasDown = false;
@@ -226,9 +243,9 @@ struct AppContext {
     GamePhase phase = GamePhase::Title;
     int stage = 0;                    // 0, 1, 2
     float phaseTimer = 0.0f;          // seconds since the current phase started
-    int enemiesSpawned = 0;           // this stage
+    //int enemiesSpawned = 0;           // this stage
     int enemiesLeft = 0;              // for the HUD (guest gets it from the host)
-    float waveTimer = 0.0f;
+    //float waveTimer = 0.0f;
     uint8_t hostSkin = 0;             // 0 = host uses "player" sprites, 1 = host uses "player2"
     std::vector<Wall> walls;          // cabin walls (stage 3 only)
 
@@ -239,6 +256,11 @@ struct AppContext {
     int countPlayer = 0, countSnapshot = 0, countBad = 0, countRejected = 0; // this second
     int ratePlayer = 0, rateSnapshot = 0, totalBad = 0, totalRejected = 0;   // shown on screen
     Uint64 rateWindowStart = 0;
+
+    // The number of enemies spawned so far in the current level. Reset to 0 when starting a new level.
+    int enemiesSpawned = 0;   // how many of this level's enemies have appeared so far
+    float waveTimer = 1.0f;   // short delay before the first wave
+    bool levelComplete = false;
 };
 
 // Am I the phone that runs the game (enemies, bullets, hits)?
@@ -261,13 +283,66 @@ void FireBullet(AppContext* app, Vector2 shooter, Vector2 aim, uint8_t owner) {
     });
 }
 
+void FirePlayerWeapon(AppContext* app, Vector2 shooter, Vector2 aim, uint8_t owner) {
+    const Vector2 direction = Normalized(aim);
+    if (owner != ownerGuestPlayer) {
+        FireBullet(app, shooter, direction, owner);
+        return;
+    }
+
+    // One ammo round represents the entire five-pellet shotgun trigger pull.
+    constexpr float halfSpread = shotgunSpreadRadians * 0.5f;
+    for (int pellet = 0; pellet < shotgunPelletCount; ++pellet) {
+        const float fraction = static_cast<float>(pellet) / (shotgunPelletCount - 1);
+        const float angle = -halfSpread + fraction * shotgunSpreadRadians;
+        const float cosine = std::cos(angle);
+        const float sine = std::sin(angle);
+        FireBullet(app, shooter,
+                   {direction.x * cosine - direction.y * sine,
+                    direction.x * sine + direction.y * cosine},
+                   owner);
+    }
+}
+
+bool ConsumeAmmo(AppContext* app, uint8_t owner) {
+    PlayerStatus& status = app->players[owner];
+    if (!status.IsAlive() || status.ammo <= 0) return false;
+    --status.ammo;
+    if (status.ammo == 0 && !status.ammoReloading) {
+        status.ammoReloading = true;
+        status.ammoReloadDelayLeft = ammoReloadDelay;
+        status.ammoRegenTimer = ammoRegenInterval;
+    }
+    return true;
+}
+
+void UpdateAmmo(PlayerStatus& status, float deltaTime) {
+    if (!status.ammoReloading) return;
+    if (status.ammoReloadDelayLeft > 0.0f) {
+        status.ammoReloadDelayLeft = std::max(0.0f, status.ammoReloadDelayLeft - deltaTime);
+        if (status.ammoReloadDelayLeft > 0.0f) return;
+    }
+
+    status.ammoRegenTimer -= deltaTime;
+    while (status.ammoRegenTimer <= 0.0f && status.ammo < playerAmmoCapacity) {
+        ++status.ammo;
+        status.ammoRegenTimer += ammoRegenInterval;
+    }
+    if (status.ammo >= playerAmmoCapacity) {
+        status.ammo = playerAmmoCapacity;
+        status.ammoReloading = false;
+        status.ammoReloadDelayLeft = 0.0f;
+        status.ammoRegenTimer = 0.0f;
+    }
+}
+
 // ============================================================================
 // USB messages
 //
 // Every message is: [0xA5 marker][type: 1 byte][payload length: 2 bytes][payload]
 // The marker lets the reader find the start of the next message again if anything ever gets out of step.
 //
-//   Player   (both ways)     my x, y, aimX, aimY, facing, walk frame
+//   Player   (both ways)     position, aim, facing, walk frame, ammo/reload state
 //   Fire     (guest -> host) "I pressed shoot": x, y, aimX, aimY
 //   Snapshot (host -> guest) game phase/stage/skins, then every enemy and bullet, so the guest
 //                            draws exactly what the host has (sent on the title screen too)
@@ -350,6 +425,11 @@ void SendMyPlayer(const AppContext* app) {
     w.Vec(app->aimDirection);
     w.U8(static_cast<uint8_t>(app->facing));        // so the other phone draws our sprite
     w.U8(static_cast<uint8_t>(app->animationFrame)); // exactly as we see it
+    const PlayerStatus& status = app->players[MyOwnerId()];
+    w.U8(static_cast<uint8_t>(status.ammo));
+    w.U8(status.ammoReloading ? 1 : 0);
+    w.U16(static_cast<uint16_t>(std::clamp(status.ammoReloadDelayLeft, 0.0f, ammoReloadDelay) * 1000.0f));
+    w.U16(static_cast<uint16_t>(std::clamp(status.ammoRegenTimer, 0.0f, ammoRegenInterval) * 1000.0f));
     SendMessage(messagePlayer, w);
 }
 
@@ -379,6 +459,10 @@ void SendSnapshot(const AppContext* app) {
         w.U8(static_cast<uint8_t>(std::max(status.hp, 0)));
         w.U8(status.invulnerable > 0.0f ? 1 : 0);
         w.U16(static_cast<uint16_t>(std::max(status.respawn, 0.0f) * 1000.0f));
+        w.U8(static_cast<uint8_t>(status.ammo));
+        w.U8(status.ammoReloading ? 1 : 0);
+        w.U16(static_cast<uint16_t>(std::clamp(status.ammoReloadDelayLeft, 0.0f, ammoReloadDelay) * 1000.0f));
+        w.U16(static_cast<uint16_t>(std::clamp(status.ammoRegenTimer, 0.0f, ammoRegenInterval) * 1000.0f));
     }
     // Trees and rocks
     w.U16(static_cast<uint16_t>(app->obstacles.size()));
@@ -422,6 +506,13 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
                 app->remoteFacing = static_cast<Facing>(std::min<uint8_t>(r.U8(), 3));
                 app->remoteAnimationFrame = std::min<size_t>(r.U8(), 3);
             }
+            if (r.remaining >= 6) { // remote magazine state
+                PlayerStatus& remoteStatus = app->players[MyOwnerId() == ownerHostPlayer ? ownerGuestPlayer : ownerHostPlayer];
+                remoteStatus.ammo = std::min<int>(r.U8(), playerAmmoCapacity);
+                remoteStatus.ammoReloading = r.U8() != 0;
+                remoteStatus.ammoReloadDelayLeft = r.U16() / 1000.0f;
+                remoteStatus.ammoRegenTimer = r.U16() / 1000.0f;
+            }
         } else {
             app->countRejected++;
         }
@@ -432,8 +523,8 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
         // The guest pressed shoot: the host creates the bullet.
         const Vector2 position = r.Vec();
         const Vector2 aim = r.Vec();
-        if (r.ok) {
-            FireBullet(app, position, aim, ownerGuestPlayer);
+        if (r.ok && ConsumeAmmo(app, ownerGuestPlayer)) {
+            FirePlayerWeapon(app, position, aim, ownerGuestPlayer);
         }
     } else if (type == messageSnapshot && !IsInCharge()) {
         // The host's view of the world replaces ours.
@@ -447,6 +538,10 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
             status.hp = r.U8();
             status.invulnerable = r.U8() ? 0.1f : 0.0f;
             status.respawn = r.U16() / 1000.0f;
+            status.ammo = std::min<int>(r.U8(), playerAmmoCapacity);
+            status.ammoReloading = r.U8() != 0;
+            status.ammoReloadDelayLeft = r.U16() / 1000.0f;
+            status.ammoRegenTimer = r.U16() / 1000.0f;
         }
         std::vector<Obstacle> obstacles(r.U16());
         for (Obstacle& obstacle : obstacles) {
@@ -560,6 +655,13 @@ std::string AssetPath(const char* fileName) {
 #endif
 }
 
+SDL_Texture* LoadWeaponTexture(SDL_Renderer* renderer, const char* fileName) {
+    const std::string path = AssetPath(fileName);
+    SDL_Texture* texture = IMG_LoadTexture(renderer, path.c_str());
+    if (!texture) SDL_Log("Could not load weapon sprite %s: %s", path.c_str(), SDL_GetError());
+    return texture;
+}
+
 // Start the background music, looping forever. If anything fails, the game just runs silently.
 void StartMusic(AppContext* app) {
     if (!MIX_Init()) {
@@ -597,7 +699,7 @@ Vector2 StickCenter() {
     return {105.0f, screenHeight - 105.0f};
 }
 
-Vector2 ShootButtonCenter() {
+Vector2 AimStickCenter() {
     return {screenWidth - 100.0f, screenHeight - 100.0f};
 }
 
@@ -710,6 +812,23 @@ void UpdateStick(AppContext* app, float x, float y) {
     };
 }
 
+void UpdateAimStick(AppContext* app, float x, float y) {
+    const Vector2 center = AimStickCenter();
+    const Vector2 offset{x - center.x, y - center.y};
+    const float distance = Length(offset);
+    if (distance <= stickDeadZone) {
+        app->aimStickInput = {};
+    } else {
+        const float clampedDistance = std::min(distance, stickRadius);
+        app->aimStickInput = {offset.x / distance * (clampedDistance / stickRadius),
+                              offset.y / distance * (clampedDistance / stickRadius)};
+        app->aimDirection = Normalized(offset);
+    }
+    if (distance > 20.0f) {
+        app->aimTapCandidate = false;
+    }
+}
+
 void DrawCircle(SDL_Renderer* renderer, Vector2 center, float radius) {
     for (int y = -static_cast<int>(radius); y <= static_cast<int>(radius); ++y) {
         const float x = std::sqrt(std::max(0.0f, radius * radius - y * y));
@@ -729,6 +848,23 @@ float RandomFloat(AppContext* app, float minimum, float maximum) {
 
 float Distance(Vector2 a, Vector2 b) {
     return Length({a.x - b.x, a.y - b.y});
+}
+
+bool AimAtNearestEnemy(AppContext* app) {
+    if (app->enemies.empty()) return false;
+    const Enemy* nearest = nullptr;
+    float nearestDistance = std::numeric_limits<float>::max();
+    for (const Enemy& enemy : app->enemies) {
+        const float distance = Distance(app->player, enemy.position);
+        if (distance < nearestDistance) {
+            nearest = &enemy;
+            nearestDistance = distance;
+        }
+    }
+    if (!nearest) return false;
+    app->aimDirection = Normalized({nearest->position.x - app->player.x,
+                                    nearest->position.y - app->player.y});
+    return true;
 }
 
 // ============================================================================
@@ -1106,6 +1242,8 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
     SDL_SetRenderLogicalPresentation(app->renderer, screenWidth, screenHeight,
                                      SDL_LOGICAL_PRESENTATION_LETTERBOX);
     SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND); // allows see-through health bars etc.
+    app->rifleTexture = LoadWeaponTexture(app->renderer, "weapons/rifle.png");
+    app->shotgunTexture = LoadWeaponTexture(app->renderer, "weapons/shotgun.png");
 
     // Kaniksu National Forest art (all stages), plus the cabin floor/walls for stage 3.
     // The game opens on the title screen, with the stage 1 forest behind it.
@@ -1185,8 +1323,11 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
             if (IsInsideCircle(x, y, StickCenter(), stickRadius + 20.0f)) {
                 app->draggingStick = true;
                 UpdateStick(app, x, y);
-            } else if (IsInsideCircle(x, y, ShootButtonCenter(), shootButtonRadius + 12.0f)) {
-                app->shootHeld = true;
+            } else if (IsInsideCircle(x, y, AimStickCenter(), stickRadius + 20.0f)
+                       && !app->draggingAimStick) {
+                app->draggingAimStick = true;
+                app->aimTapCandidate = IsInsideCircle(x, y, AimStickCenter(), 20.0f);
+                UpdateAimStick(app, x, y);
             }
         }
         break;
@@ -1195,13 +1336,23 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
         if (app->draggingStick) {
             UpdateStick(app, event->motion.x, event->motion.y);
         }
+        if (app->draggingAimStick) {
+            UpdateAimStick(app, event->motion.x, event->motion.y);
+        }
         break;
 
     case SDL_EVENT_MOUSE_BUTTON_UP:
         if (event->button.button == SDL_BUTTON_LEFT) {
             app->draggingStick = false;
             app->stickInput = {};
-            app->shootHeld = false;
+            if (app->draggingAimStick) {
+                app->draggingAimStick = false;
+                app->aimStickInput = {};
+                if (app->aimTapCandidate && AimAtNearestEnemy(app)) {
+                    app->shootRequested = true;
+                }
+                app->aimTapCandidate = false;
+            }
         }
         break;
 
@@ -1213,10 +1364,13 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
             app->stickFinger = event->tfinger.fingerID;
             app->draggingStick = true;
             UpdateStick(app, x, y);
-        } else if (IsInsideCircle(x, y, ShootButtonCenter(), shootButtonRadius + 18.0f)) {
-            app->hasShootFinger = true;
-            app->shootFinger = event->tfinger.fingerID;
-            app->shootHeld = true;
+        } else if (IsInsideCircle(x, y, AimStickCenter(), stickRadius + 20.0f)
+                   && !app->hasAimFinger) {
+            app->hasAimFinger = true;
+            app->aimFinger = event->tfinger.fingerID;
+            app->aimTapCandidate = IsInsideCircle(x, y, AimStickCenter(), 20.0f);
+            UpdateAimStick(app, x, y);
+            app->draggingAimStick = true;
         }
         break;
     }
@@ -1224,6 +1378,9 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
     case SDL_EVENT_FINGER_MOTION:
         if (app->hasStickFinger && event->tfinger.fingerID == app->stickFinger) {
             UpdateStick(app, event->tfinger.x, event->tfinger.y);
+        }
+        if (app->hasAimFinger && event->tfinger.fingerID == app->aimFinger) {
+            UpdateAimStick(app, event->tfinger.x, event->tfinger.y);
         }
         break;
 
@@ -1234,9 +1391,15 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
             app->draggingStick = false;
             app->stickInput = {};
         }
-        if (app->hasShootFinger && event->tfinger.fingerID == app->shootFinger) {
-            app->hasShootFinger = false;
-            app->shootHeld = false;
+        if (app->hasAimFinger && event->tfinger.fingerID == app->aimFinger) {
+            const bool tappedCenter = app->aimTapCandidate;
+            app->hasAimFinger = false;
+            app->draggingAimStick = false;
+            app->aimStickInput = {};
+            app->aimTapCandidate = false;
+            if (event->type == SDL_EVENT_FINGER_UP && tappedCenter && AimAtNearestEnemy(app)) {
+                app->shootRequested = true;
+            }
         }
         break;
 
@@ -1276,6 +1439,7 @@ void UpdateWorld(AppContext* app, float deltaTime) {
     for (size_t i = 0; i < app->players.size(); ++i) {
         PlayerStatus& status = app->players[i];
         status.invulnerable = std::max(0.0f, status.invulnerable - deltaTime);
+        UpdateAmmo(status, deltaTime);
         if (!status.IsAlive()) {
             status.respawn -= deltaTime;
             if (status.respawn <= 0.0f) {
@@ -1286,7 +1450,23 @@ void UpdateWorld(AppContext* app, float deltaTime) {
         }
     }
 
-    // ---- Enemies: wander, bounce off trees/rocks/walls, shoot (waves are spawned by UpdateGameFlow) ----
+    // ---- Enemies: spawn, wander, bounce off trees/rocks, shoot ----
+
+    // Spawn a new enemy every 1.8 seconds, up to a maximum of 8.
+    // Next wave arrives only once the current wave is wiped out.
+    if (app->enemies.empty() && app->enemiesSpawned < totalEnemiesLevel1) {
+        app->waveTimer -= deltaTime;
+        if (app->waveTimer <= 0.0f) {
+            for (int i = 0; i < enemiesPerWave && app->enemiesSpawned < totalEnemiesLevel1; ++i) {
+                SpawnEnemy(app);
+                ++app->enemiesSpawned;
+            }
+            app->waveTimer = timeBetweenWaves;
+        }
+    } else if (app->enemies.empty() && app->enemiesSpawned >= totalEnemiesLevel1) {
+        app->levelComplete = true; // all 12 dead: show a "Level 1 complete" screen later
+    }
+
     for (Enemy& enemy : app->enemies) {
         enemy.timeToTurn -= deltaTime;
         if (enemy.timeToTurn <= 0.0f) {
@@ -1403,6 +1583,23 @@ void DrawTextureCentered(SDL_Renderer* renderer, SDL_Texture* texture, Vector2 c
     SDL_RenderTexture(renderer, texture, nullptr, &rect);
 }
 
+void DrawWeapon(SDL_Renderer* renderer, SDL_Texture* texture, Vector2 player, Vector2 aim) {
+    if (!texture) return;
+    const Vector2 direction = Normalized(aim);
+    if (Length(direction) <= 0.0001f) return;
+
+    float sourceWidth = 0.0f, sourceHeight = 0.0f;
+    SDL_GetTextureSize(texture, &sourceWidth, &sourceHeight);
+    constexpr float weaponWidth = 58.0f;
+    const float weaponHeight = weaponWidth * sourceHeight / std::max(sourceWidth, 1.0f);
+    const Vector2 center{player.x + direction.x * 12.0f, player.y + direction.y * 12.0f};
+    const SDL_FRect destination{center.x - weaponWidth * 0.5f, center.y - weaponHeight * 0.5f,
+                                weaponWidth, weaponHeight};
+    const SDL_FPoint rotationCenter{weaponWidth * 0.5f, weaponHeight * 0.5f};
+    const double angle = std::atan2(direction.y, direction.x) * 180.0 / 3.14159265358979323846;
+    SDL_RenderTextureRotated(renderer, texture, nullptr, &destination, angle, &rotationCenter, SDL_FLIP_NONE);
+}
+
 void DrawHealthBar(SDL_Renderer* renderer, Vector2 center, float width, float fraction, Uint8 r, Uint8 g, Uint8 b) {
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 160);
     DrawFilledRect(renderer, center.x - width * 0.5f - 1.0f, center.y - 1.0f, width + 2.0f, 6.0f);
@@ -1430,8 +1627,14 @@ void DrawHearts(SDL_Renderer* renderer, float rightX, float y, const PlayerStatu
     }
 }
 
-// Which sprite set each player uses. The host picks on the title screen (Swap skins);
-// both phones use the same choice because it travels in every snapshot.
+void DrawAmmoIndicator(SDL_Renderer* renderer, float centerX, float y, const PlayerStatus& status, Uint8 r, Uint8 g, Uint8 b) {
+    char text[32];
+    SDL_snprintf(text, sizeof(text), "AMMO %d/%d", status.ammo, playerAmmoCapacity);
+    SDL_SetRenderDrawColor(renderer, r, g, b, SDL_ALPHA_OPAQUE);
+    DrawTextCentered(renderer, centerX, y, text);
+}
+
+// Host player always uses the "player" sprites, guest player the "player2" sprites, on both screens.
 const std::array<std::array<SDL_Texture*, 4>, 4>& FramesFor(const AppContext* app, uint8_t owner) {
     const uint8_t skin = owner == ownerHostPlayer ? app->hostSkin : static_cast<uint8_t>(1 - app->hostSkin);
     return skin == 0 ? app->playerFrames : app->player2Frames;
@@ -1568,6 +1771,10 @@ void DrawWorld(AppContext* app) {
                            app->player.y - playerSize * 0.5f, playerSize, playerSize);
         }
     }
+    if (me.IsAlive() && BlinkVisible(me)) {
+        DrawWeapon(renderer, MyOwnerId() == ownerGuestPlayer ? app->shotgunTexture : app->rifleTexture,
+                   app->player, app->aimDirection);
+    }
 
     // The other phone's player (their own sprite set; green square if sprites are missing)
     const uint8_t partnerId = MyOwnerId() == ownerHostPlayer ? ownerGuestPlayer : ownerHostPlayer;
@@ -1597,13 +1804,19 @@ void DrawWorld(AppContext* app) {
                                app->remotePlayer.y - playerSize * 0.5f, playerSize, playerSize);
             }
         }
+        if (partner.IsAlive() && BlinkVisible(partner)) {
+            DrawWeapon(renderer, partnerId == ownerGuestPlayer ? app->shotgunTexture : app->rifleTexture,
+                       app->remotePlayer, app->remoteAim);
+        }
     }
     
 
-    // HUD: my hearts (red) top-right, partner's (green) underneath
+    // HUD: local ammo counter sits below health; partner status follows below it.
     DrawHearts(renderer, screenWidth - 10.0f, 10.0f, me, 230, 60, 60);
+    DrawAmmoIndicator(renderer, screenWidth - 55.0f, 28.0f, me, 255, 203, 89);
     if (HasRemotePlayer(app)) {
-        DrawHearts(renderer, screenWidth - 10.0f, 30.0f, partner, 110, 230, 120);
+        DrawHearts(renderer, screenWidth - 10.0f, 48.0f, partner, 110, 230, 120);
+        DrawAmmoIndicator(renderer, screenWidth - 55.0f, 66.0f, partner, 150, 240, 160);
     }
     if (!me.IsAlive()) {
         char text[64];
@@ -1754,7 +1967,9 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
 
     const bool keyboardShoot = keys[SDL_SCANCODE_SPACE];
     const bool gamepadShoot = app->gamepad && SDL_GetGamepadButton(app->gamepad, SDL_GAMEPAD_BUTTON_SOUTH);
-    const bool shouldShoot = app->shootHeld || keyboardShoot || gamepadShoot;
+    const bool aimStickFiring = (app->draggingAimStick || app->hasAimFinger)
+        && Length(app->aimStickInput) > 0.12f;
+    const bool shouldShoot = app->shootHeld || keyboardShoot || gamepadShoot || aimStickFiring;
     if (shouldShoot) {
         app->fireTimer -= deltaTime;
         if (app->fireTimer <= 0.0f) {
@@ -1811,10 +2026,12 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     if (app->shootRequested) {
         if (!iAmAlive) {
             // no shooting while knocked out
-        } else if (IsInCharge()) {
-            FireBullet(app, app->player, app->aimDirection, MyOwnerId());
-        } else {
-            SendFire(app); // the host creates our bullet and it comes back in the next snapshot
+        } else if (ConsumeAmmo(app, MyOwnerId())) {
+            if (IsInCharge()) {
+                FirePlayerWeapon(app, app->player, app->aimDirection, MyOwnerId());
+            } else {
+                SendFire(app); // the host creates our bullet and it comes back in the next snapshot
+            }
         }
         app->shootRequested = false;
     }
@@ -1885,8 +2102,17 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
                             stickCenter.y + app->stickInput.y * stickRadius};
     DrawCircle(app->renderer, stickKnob, 23.0f);
 
-    SDL_SetRenderDrawColor(app->renderer, 220, 95, 85, SDL_ALPHA_OPAQUE);
-    DrawCircle(app->renderer, ShootButtonCenter(), shootButtonRadius);
+    const Vector2 aimCenter = AimStickCenter();
+    SDL_SetRenderDrawColor(app->renderer, 64, 39, 82, SDL_ALPHA_OPAQUE);
+    DrawCircle(app->renderer, aimCenter, stickRadius);
+    SDL_SetRenderDrawColor(app->renderer, 191, 92, 184, SDL_ALPHA_OPAQUE);
+    const Vector2 aimKnob{aimCenter.x + app->aimStickInput.x * stickRadius,
+                          aimCenter.y + app->aimStickInput.y * stickRadius};
+    DrawCircle(app->renderer, aimKnob, 23.0f);
+    SDL_SetRenderDrawColor(app->renderer, 255, 203, 89, SDL_ALPHA_OPAQUE);
+    DrawCircle(app->renderer, aimCenter, 5.0f);
+    DrawTextCentered(app->renderer, aimCenter.x, aimCenter.y + stickRadius + 10.0f,
+                     "AIM / FIRE - CENTER: AUTO-AIM");
 
     SDL_RenderPresent(app->renderer);
     return SDL_APP_CONTINUE;
@@ -1909,6 +2135,8 @@ void SDL_AppQuit(void* appstate, SDL_AppResult) {
         DestroySpriteFrames(app->playerFrames);
         DestroySpriteFrames(app->player2Frames);
         DestroySpriteFrames(app->enemyFrames);
+        if (app->rifleTexture) SDL_DestroyTexture(app->rifleTexture);
+        if (app->shotgunTexture) SDL_DestroyTexture(app->shotgunTexture);
         SDL_DestroyRenderer(app->renderer);
         SDL_DestroyWindow(app->window);
         delete app;

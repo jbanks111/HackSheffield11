@@ -130,6 +130,8 @@
 if %errorlevel% neq 0 goto :cmEnd
 "C:\Program Files\CMake\bin\cmake.exe" -E copy_directory "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/starter/../player_tiles" "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/build_playersprites/Debug/player_tiles"
 if %errorlevel% neq 0 goto :cmEnd
+"C:\Program Files\CMake\bin\cmake.exe" -E copy_directory "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/starter/../scenes" "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/build_playersprites/Debug/scenes"
+if %errorlevel% neq 0 goto :cmEnd
 :cmEnd
 endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
 :cmErrorLevel
@@ -201,6 +203,8 @@ if %errorlevel% neq 0 goto :VCEnd</Command>
 "C:\Program Files\CMake\bin\cmake.exe" -E copy_if_different "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/starter/assets/music.mp3" "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/build_playersprites/Release/music.mp3"
 if %errorlevel% neq 0 goto :cmEnd
 "C:\Program Files\CMake\bin\cmake.exe" -E copy_directory "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/starter/../player_tiles" "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/build_playersprites/Release/player_tiles"
+if %errorlevel% neq 0 goto :cmEnd
+"C:\Program Files\CMake\bin\cmake.exe" -E copy_directory "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/starter/../scenes" "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/build_playersprites/Release/scenes"
 if %errorlevel% neq 0 goto :cmEnd
 :cmEnd
 endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
@@ -274,6 +278,8 @@ if %errorlevel% neq 0 goto :VCEnd</Command>
 if %errorlevel% neq 0 goto :cmEnd
 "C:\Program Files\CMake\bin\cmake.exe" -E copy_directory "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/starter/../player_tiles" "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/build_playersprites/MinSizeRel/player_tiles"
 if %errorlevel% neq 0 goto :cmEnd
+"C:\Program Files\CMake\bin\cmake.exe" -E copy_directory "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/starter/../scenes" "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/build_playersprites/MinSizeRel/scenes"
+if %errorlevel% neq 0 goto :cmEnd
 :cmEnd
 endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
 :cmErrorLevel
@@ -344,6 +350,8 @@ if %errorlevel% neq 0 goto :VCEnd</Command>
 "C:\Program Files\CMake\bin\cmake.exe" -E copy_if_different "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/starter/assets/music.mp3" "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/build_playersprites/RelWithDebInfo/music.mp3"
 if %errorlevel% neq 0 goto :cmEnd
 "C:\Program Files\CMake\bin\cmake.exe" -E copy_directory "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/starter/../player_tiles" "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/build_playersprites/RelWithDebInfo/player_tiles"
+if %errorlevel% neq 0 goto :cmEnd
+"C:\Program Files\CMake\bin\cmake.exe" -E copy_directory "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/starter/../scenes" "C:/Users/jdban/Desktop/Hacksheffield 11/HackSheffield11/build_playersprites/RelWithDebInfo/scenes"
 if %errorlevel% neq 0 goto :cmEnd
 :cmEnd
 endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
