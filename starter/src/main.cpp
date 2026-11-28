@@ -65,6 +65,8 @@ float Length(Vector2 value) {
 constexpr int playerMaxHp = 5;
 constexpr int enemyMaxHp = 3;
 constexpr int playerAmmoCapacity = 10;
+constexpr int player2PistolAmmoCapacity = 5;
+constexpr int player2PistolDamage = 2;
 constexpr float ammoReloadDelay = 2.0f;
 constexpr float ammoRegenInterval = 0.25f;
 constexpr float playerHitRadius = 14.0f;
@@ -86,6 +88,7 @@ struct Bullet {
     Vector2 direction;
     uint8_t owner = ownerHostPlayer;
     float speed = bulletSpeed;
+    int damage = 1;
 };
 
 struct Enemy {
@@ -199,6 +202,7 @@ struct AppContext {
     std::array<std::array<SDL_Texture*, 4>, 4> enemyFrames{};
     SDL_Texture* rifleTexture = nullptr;
     SDL_Texture* shotgunTexture = nullptr;
+    SDL_Texture* pistolTexture = nullptr;
     Facing facing = Facing::Down;
     size_t animationFrame = 0;
     float animationTimer = 0.0f;
@@ -273,23 +277,39 @@ uint8_t MyOwnerId() {
     return IsInCharge() ? ownerHostPlayer : ownerGuestPlayer;
 }
 
-void FireBullet(AppContext* app, Vector2 shooter, Vector2 aim, uint8_t owner) {
-    const Vector2 direction = Normalized(aim);
-    app->bullets.push_back({
-        {shooter.x + direction.x * (playerSize * 0.5f + 8.0f),
-         shooter.y + direction.y * (playerSize * 0.5f + 8.0f)},
-        direction,
-        owner
-    });
+// The two phone roles can swap skins on the title screen. Weapon stats follow
+// the selected sprite skin, not the USB host/guest owner index.
+uint8_t SkinForOwner(const AppContext* app, uint8_t owner) {
+    return owner == ownerHostPlayer ? app->hostSkin : static_cast<uint8_t>(1 - app->hostSkin);
 }
 
-void FirePlayerWeapon(AppContext* app, Vector2 shooter, Vector2 aim, uint8_t owner) {
-    const Vector2 direction = Normalized(aim);
-    if (owner != ownerGuestPlayer) {
-        FireBullet(app, shooter, direction, owner);
-        return;
-    }
+int AmmoCapacityForOwner(const AppContext* app, uint8_t owner) {
+    return SkinForOwner(app, owner) == 1 ? player2PistolAmmoCapacity : playerAmmoCapacity;
+}
 
+void ResetAmmoForSelectedSkins(AppContext* app) {
+    for (size_t owner = 0; owner < app->players.size(); ++owner) {
+        PlayerStatus& status = app->players[owner];
+        status.ammo = AmmoCapacityForOwner(app, static_cast<uint8_t>(owner));
+        status.ammoReloading = false;
+        status.ammoReloadDelayLeft = 0.0f;
+        status.ammoRegenTimer = 0.0f;
+    }
+}
+
+void FireBullet(AppContext* app, Vector2 shooter, Vector2 aim, uint8_t owner, int damage = 1) {
+    const Vector2 direction = Normalized(aim);
+    Bullet bullet;
+    bullet.position = {shooter.x + direction.x * (playerSize * 0.5f + 8.0f),
+                       shooter.y + direction.y * (playerSize * 0.5f + 8.0f)};
+    bullet.direction = direction;
+    bullet.owner = owner;
+    bullet.damage = damage;
+    app->bullets.push_back(bullet);
+}
+
+[[maybe_unused]] void FireShotgunBurst(AppContext* app, Vector2 shooter, Vector2 aim, uint8_t owner) {
+    const Vector2 direction = Normalized(aim);
     // One ammo round represents the entire five-pellet shotgun trigger pull.
     constexpr float halfSpread = shotgunSpreadRadians * 0.5f;
     for (int pellet = 0; pellet < shotgunPelletCount; ++pellet) {
@@ -304,32 +324,47 @@ void FirePlayerWeapon(AppContext* app, Vector2 shooter, Vector2 aim, uint8_t own
     }
 }
 
+void FirePlayerWeapon(AppContext* app, Vector2 shooter, Vector2 aim, uint8_t owner) {
+    const int damage = SkinForOwner(app, owner) == 1 ? player2PistolDamage : 1;
+    FireBullet(app, shooter, aim, owner, damage);
+}
+
 bool ConsumeAmmo(AppContext* app, uint8_t owner) {
     PlayerStatus& status = app->players[owner];
     if (!status.IsAlive() || status.ammo <= 0) return false;
     --status.ammo;
-    if (status.ammo == 0 && !status.ammoReloading) {
+    const int capacity = AmmoCapacityForOwner(app, owner);
+    if (status.ammo < capacity) {
         status.ammoReloading = true;
         status.ammoReloadDelayLeft = ammoReloadDelay;
         status.ammoRegenTimer = ammoRegenInterval;
+    } else {
+        status.ammoReloading = false;
+        status.ammoReloadDelayLeft = 0.0f;
+        status.ammoRegenTimer = 0.0f;
     }
     return true;
 }
 
-void UpdateAmmo(PlayerStatus& status, float deltaTime) {
+void UpdateAmmo(PlayerStatus& status, int capacity, float deltaTime) {
     if (!status.ammoReloading) return;
+    float timeAfterCooldown = deltaTime;
     if (status.ammoReloadDelayLeft > 0.0f) {
-        status.ammoReloadDelayLeft = std::max(0.0f, status.ammoReloadDelayLeft - deltaTime);
-        if (status.ammoReloadDelayLeft > 0.0f) return;
+        if (deltaTime < status.ammoReloadDelayLeft) {
+            status.ammoReloadDelayLeft -= deltaTime;
+            return;
+        }
+        timeAfterCooldown -= status.ammoReloadDelayLeft;
+        status.ammoReloadDelayLeft = 0.0f;
     }
 
-    status.ammoRegenTimer -= deltaTime;
-    while (status.ammoRegenTimer <= 0.0f && status.ammo < playerAmmoCapacity) {
+    status.ammoRegenTimer -= timeAfterCooldown;
+    while (status.ammoRegenTimer <= 0.0f && status.ammo < capacity) {
         ++status.ammo;
         status.ammoRegenTimer += ammoRegenInterval;
     }
-    if (status.ammo >= playerAmmoCapacity) {
-        status.ammo = playerAmmoCapacity;
+    if (status.ammo >= capacity) {
+        status.ammo = capacity;
         status.ammoReloading = false;
         status.ammoReloadDelayLeft = 0.0f;
         status.ammoRegenTimer = 0.0f;
@@ -358,7 +393,7 @@ enum MessageType : uint8_t {
 };
 
 // Bump this whenever any message layout changes, so mismatched builds are spotted on screen.
-constexpr uint8_t protocolVersion = 4;
+constexpr uint8_t protocolVersion = 5;
 constexpr uint8_t messageMarker = 0xA5;
 constexpr size_t maxMessageLength = 32768;
 
@@ -487,6 +522,7 @@ void SendSnapshot(const AppContext* app) {
         w.Vec(app->bullets[i].position);
         w.Vec(app->bullets[i].direction);
         w.U8(app->bullets[i].owner);
+        w.U8(static_cast<uint8_t>(std::clamp(app->bullets[i].damage, 1, 255)));
     }
     SendMessage(messageSnapshot, w);
 }
@@ -508,7 +544,8 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
             }
             if (r.remaining >= 6) { // remote magazine state
                 PlayerStatus& remoteStatus = app->players[MyOwnerId() == ownerHostPlayer ? ownerGuestPlayer : ownerHostPlayer];
-                remoteStatus.ammo = std::min<int>(r.U8(), playerAmmoCapacity);
+                const uint8_t remoteOwner = MyOwnerId() == ownerHostPlayer ? ownerGuestPlayer : ownerHostPlayer;
+                remoteStatus.ammo = std::min<int>(r.U8(), AmmoCapacityForOwner(app, remoteOwner));
                 remoteStatus.ammoReloading = r.U8() != 0;
                 remoteStatus.ammoReloadDelayLeft = r.U16() / 1000.0f;
                 remoteStatus.ammoRegenTimer = r.U16() / 1000.0f;
@@ -538,7 +575,10 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
             status.hp = r.U8();
             status.invulnerable = r.U8() ? 0.1f : 0.0f;
             status.respawn = r.U16() / 1000.0f;
-            status.ammo = std::min<int>(r.U8(), playerAmmoCapacity);
+            const uint8_t owner = static_cast<uint8_t>(&status - players.data());
+            const uint8_t skin = owner == ownerHostPlayer ? (hostSkin & 1) : static_cast<uint8_t>(1 - (hostSkin & 1));
+            const int capacity = skin == 1 ? player2PistolAmmoCapacity : playerAmmoCapacity;
+            status.ammo = std::min<int>(r.U8(), capacity);
             status.ammoReloading = r.U8() != 0;
             status.ammoReloadDelayLeft = r.U16() / 1000.0f;
             status.ammoRegenTimer = r.U16() / 1000.0f;
@@ -564,6 +604,7 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
             bullet.position = r.Vec();
             bullet.direction = r.Vec();
             bullet.owner = r.U8();
+            bullet.damage = std::max<int>(r.U8(), 1);
         }
         if (r.ok && phase <= static_cast<uint8_t>(GamePhase::Victory) && stage < stageCount) {
             const GamePhase newPhase = static_cast<GamePhase>(phase);
@@ -1200,6 +1241,7 @@ void HandleMenuTap(AppContext* app, float x, float y) {
         else if (app->phase == GamePhase::Victory) { app->phase = GamePhase::Title; app->phaseTimer = 0.0f; }
     } else if (app->phase == GamePhase::Title && usb::isConnected() && InsideRect(x, y, swapSkinsButton)) {
         app->hostSkin ^= 1;
+        ResetAmmoForSelectedSkins(app);
     }
 }
 } // namespace
@@ -1215,6 +1257,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
     }
 
     auto* app = new AppContext{};
+    ResetAmmoForSelectedSkins(app);
 
 #ifdef __ANDROID__
     // Phones: true fullscreen, which hides the status bar that was covering the top of the game.
@@ -1244,6 +1287,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
     SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND); // allows see-through health bars etc.
     app->rifleTexture = LoadWeaponTexture(app->renderer, "weapons/rifle.png");
     app->shotgunTexture = LoadWeaponTexture(app->renderer, "weapons/shotgun.png");
+    app->pistolTexture = LoadWeaponTexture(app->renderer, "weapons/pistol.png");
 
     // Kaniksu National Forest art (all stages), plus the cabin floor/walls for stage 3.
     // The game opens on the title screen, with the stage 1 forest behind it.
@@ -1439,7 +1483,7 @@ void UpdateWorld(AppContext* app, float deltaTime) {
     for (size_t i = 0; i < app->players.size(); ++i) {
         PlayerStatus& status = app->players[i];
         status.invulnerable = std::max(0.0f, status.invulnerable - deltaTime);
-        UpdateAmmo(status, deltaTime);
+        UpdateAmmo(status, AmmoCapacityForOwner(app, static_cast<uint8_t>(i)), deltaTime);
         if (!status.IsAlive()) {
             status.respawn -= deltaTime;
             if (status.respawn <= 0.0f) {
@@ -1521,7 +1565,7 @@ void UpdateWorld(AppContext* app, float deltaTime) {
         // Trees and rocks stop every bullet (cover!) and take 1 damage.
         for (Obstacle& obstacle : app->obstacles) {
             if (obstacle.IsStanding() && Distance(bullet.position, obstacle.position) < InfoFor(obstacle.type).radius + 4.0f) {
-                obstacle.hp -= 1;
+                obstacle.hp -= bullet.damage;
                 obstacle.hitFlash = hitFlashTime;
                 bulletGone[b] = true;
                 break;
@@ -1549,7 +1593,7 @@ void UpdateWorld(AppContext* app, float deltaTime) {
             // Player bullets hurt enemies (no friendly fire).
             for (Enemy& enemy : app->enemies) {
                 if (enemy.hp > 0 && Distance(bullet.position, enemy.position) < enemyRadius + 5.0f) {
-                    enemy.hp -= 1;
+                    enemy.hp -= bullet.damage;
                     enemy.hitFlash = hitFlashTime;
                     bulletGone[b] = true;
                     break;
@@ -1627,9 +1671,10 @@ void DrawHearts(SDL_Renderer* renderer, float rightX, float y, const PlayerStatu
     }
 }
 
-void DrawAmmoIndicator(SDL_Renderer* renderer, float centerX, float y, const PlayerStatus& status, Uint8 r, Uint8 g, Uint8 b) {
+void DrawAmmoIndicator(SDL_Renderer* renderer, float centerX, float y, const PlayerStatus& status,
+                       int capacity, Uint8 r, Uint8 g, Uint8 b) {
     char text[32];
-    SDL_snprintf(text, sizeof(text), "AMMO %d/%d", status.ammo, playerAmmoCapacity);
+    SDL_snprintf(text, sizeof(text), "AMMO %d/%d", status.ammo, capacity);
     SDL_SetRenderDrawColor(renderer, r, g, b, SDL_ALPHA_OPAQUE);
     DrawTextCentered(renderer, centerX, y, text);
 }
@@ -1772,7 +1817,8 @@ void DrawWorld(AppContext* app) {
         }
     }
     if (me.IsAlive() && BlinkVisible(me)) {
-        DrawWeapon(renderer, MyOwnerId() == ownerGuestPlayer ? app->shotgunTexture : app->rifleTexture,
+        const bool hasPlayer2Skin = SkinForOwner(app, MyOwnerId()) == 1;
+        DrawWeapon(renderer, hasPlayer2Skin ? app->pistolTexture : app->rifleTexture,
                    app->player, app->aimDirection);
     }
 
@@ -1805,7 +1851,8 @@ void DrawWorld(AppContext* app) {
             }
         }
         if (partner.IsAlive() && BlinkVisible(partner)) {
-            DrawWeapon(renderer, partnerId == ownerGuestPlayer ? app->shotgunTexture : app->rifleTexture,
+            const bool hasPlayer2Skin = SkinForOwner(app, partnerId) == 1;
+            DrawWeapon(renderer, hasPlayer2Skin ? app->pistolTexture : app->rifleTexture,
                        app->remotePlayer, app->remoteAim);
         }
     }
@@ -1813,10 +1860,12 @@ void DrawWorld(AppContext* app) {
 
     // HUD: local ammo counter sits below health; partner status follows below it.
     DrawHearts(renderer, screenWidth - 10.0f, 10.0f, me, 230, 60, 60);
-    DrawAmmoIndicator(renderer, screenWidth - 55.0f, 28.0f, me, 255, 203, 89);
+    DrawAmmoIndicator(renderer, screenWidth - 55.0f, 28.0f, me,
+                      AmmoCapacityForOwner(app, MyOwnerId()), 255, 203, 89);
     if (HasRemotePlayer(app)) {
         DrawHearts(renderer, screenWidth - 10.0f, 48.0f, partner, 110, 230, 120);
-        DrawAmmoIndicator(renderer, screenWidth - 55.0f, 66.0f, partner, 150, 240, 160);
+        DrawAmmoIndicator(renderer, screenWidth - 55.0f, 66.0f, partner,
+                          AmmoCapacityForOwner(app, partnerId), 150, 240, 160);
     }
     if (!me.IsAlive()) {
         char text[64];
@@ -2137,6 +2186,7 @@ void SDL_AppQuit(void* appstate, SDL_AppResult) {
         DestroySpriteFrames(app->enemyFrames);
         if (app->rifleTexture) SDL_DestroyTexture(app->rifleTexture);
         if (app->shotgunTexture) SDL_DestroyTexture(app->shotgunTexture);
+        if (app->pistolTexture) SDL_DestroyTexture(app->pistolTexture);
         SDL_DestroyRenderer(app->renderer);
         SDL_DestroyWindow(app->window);
         delete app;
