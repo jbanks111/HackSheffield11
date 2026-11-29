@@ -2952,7 +2952,6 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         if (runningIn) step = std::min(step, Length(toStart)); // stop exactly on the start position
         app->player.x += direction.x * step;
         app->player.y += direction.y * step;
-        app->aimDirection = direction;
     }
     UpdatePlayerAnimation(app, (iAmAlive || running) ? movement : Vector2{}, deltaTime); // facing + walk frame
 
