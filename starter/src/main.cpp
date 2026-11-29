@@ -39,6 +39,8 @@ constexpr int totalEnemiesLevel1 = 12;   // 4 waves of 3
 constexpr float timeBetweenWaves = 2.0f; // pause after a wave is cleared
 constexpr float shotgunPowerUpDuration = 5.0f;
 constexpr float uziPowerUpDuration = 3.0f;
+constexpr float shotgunKickbackTime = 0.65f; // shotgun power-up: wait this long between blasts
+constexpr float shotgunRecoil = 12.0f;       // ...and each blast knocks you back this far (0 = no knockback)
 constexpr float uziBurstInterval = 0.10f;
 constexpr float uziRotationSpeed = 12.0f;
 constexpr int uziBulletsPerBurst = 3;
@@ -73,6 +75,7 @@ float Distance(Vector2 a, Vector2 b);
 // ---- Combat tuning (change these freely) ----
 constexpr int playerMaxHp = 5;
 constexpr int enemyMaxHp = 3;
+constexpr int finalWaveEnemyHp = 5; // the last wave of the final stage is tougher
 constexpr int playerAmmoCapacity = 10;
 constexpr int player2PistolAmmoCapacity = 5;
 constexpr int player2PistolDamage = 2;
@@ -106,6 +109,7 @@ struct Enemy {
     float speed = 70.0f;
     float timeToTurn = 0.0f;
     int hp = enemyMaxHp;
+    int maxHp = enemyMaxHp;         // finalWaveEnemyHp for the last wave of stage 3
     float sidestep = 0.0f;          // stage 3 march: seconds left stepping round a tree/rock
     Vector2 sidestepDirection{};
     float wobblePhase = 0.0f;       // stage 3 march: each enemy sways a little differently
@@ -225,7 +229,6 @@ bool IsMenuPhase(GamePhase phase) {
 }
 
 constexpr float waveDelay = 1.5f;         // breather between waves
-constexpr float marchWaveInterval = 9.0f; // stage 3: a new wave sets off this often, even if the last one is still walking
 constexpr float marchSpeedMin = 26.0f;    // stage 3: slow walk across the yard (px/s)...
 constexpr float marchSpeedMax = 36.0f;
 constexpr float cabinDoorY = 320.0f;      // middle of the cabin's front door
@@ -247,7 +250,7 @@ struct StageInfo {
 constexpr std::array<StageInfo, 3> stageInfo{{
     {"STAGE 1 - THE FOREST", "music.mp3", 12, 3, false, 2.0f, {110.0f, 290.0f}, {110.0f, 350.0f}},
     {"STAGE 2 - DEEPER IN", "music.mp3", 20, 5, false, 2.0f, {110.0f, 290.0f}, {110.0f, 350.0f}},
-    {"STAGE 3 - THE CABIN", "final_stage.mp3", 24, 6, true, 3.0f, {790.0f, 300.0f}, {790.0f, 345.0f}},
+    {"STAGE 3 - THE CABIN", "final_stage.mp3", 36, 6, true, 3.0f, {790.0f, 300.0f}, {790.0f, 345.0f}},
 }};
 constexpr float entryX = -30.0f;            // players enter each stage from just off the left edge
 constexpr float entryRunSpeed = 340.0f;     // how fast they run in
@@ -310,6 +313,7 @@ struct AppContext {
     float enemySpawnTimer = 0.0f;
     float fireTimer = 0.0f;
     float noAmmoTimer = 0.0f;
+    float shotgunCooldown = 0.0f;   // seconds until the shotgun can fire again
     SDL_FingerID stickFinger = 0;
     SDL_FingerID aimFinger = 0;
     bool draggingStick = false;
@@ -618,7 +622,7 @@ enum MessageType : uint8_t {
 };
 
 // Bump this whenever any message layout changes, so mismatched builds are spotted on screen.
-constexpr uint8_t protocolVersion = 8; // 8: player names + run time
+constexpr uint8_t protocolVersion = 9; // 9: enemy max HP in the snapshot (stage 3 final wave)
 constexpr uint8_t messageMarker = 0xA5;
 constexpr size_t maxMessageLength = 32768;
 
@@ -778,6 +782,7 @@ void SendSnapshot(const AppContext* app) {
         w.Vec(app->enemies[i].position);
         w.Vec(app->enemies[i].direction);
         w.U8(static_cast<uint8_t>(std::max(app->enemies[i].hp, 0)));
+        w.U8(static_cast<uint8_t>(std::clamp(app->enemies[i].maxHp, 1, 255)));
         w.U8(app->enemies[i].hitFlash > 0.0f ? 1 : 0);
     }
     const size_t bulletCount = std::min(app->bullets.size(), maxSnapshotBullets);
@@ -899,6 +904,7 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
             enemy.position = r.Vec();
             enemy.direction = r.Vec();
             enemy.hp = r.U8();
+            enemy.maxHp = std::max<int>(r.U8(), 1);
             enemy.hitFlash = r.U8() ? hitFlashTime : 0.0f;
         }
         std::vector<Bullet> bullets(r.U16());
@@ -1518,7 +1524,7 @@ void SpawnEnemy(AppContext* app) {
 }
 
 // Stage 3: a wave lines up along the left edge and sets off towards the cabin together.
-void SpawnMarchingWave(AppContext* app, int count) {
+void SpawnMarchingWave(AppContext* app, int count, int hp) {
     constexpr float top = 70.0f, bottom = screenHeight - 70.0f;
     for (int i = 0; i < count; ++i) {
         Enemy enemy;
@@ -1529,6 +1535,7 @@ void SpawnMarchingWave(AppContext* app, int count) {
         enemy.speed = RandomFloat(app, marchSpeedMin, marchSpeedMax);
         enemy.shootTimer = RandomFloat(app, enemyShootMinDelay, enemyShootMaxDelay);
         enemy.wobblePhase = RandomFloat(app, 0.0f, 6.2831853f);
+        enemy.hp = enemy.maxHp = hp;
         app->enemies.push_back(enemy);
     }
 }
@@ -1681,6 +1688,7 @@ void SetupStage(AppContext* app, int stage) {
     app->phase = GamePhase::Playing;
     app->phaseTimer = 0.0f;
     app->noAmmoTimer = 0.0f;
+    app->shotgunCooldown = 0.0f;
 }
 
 void StartGame(AppContext* app) {
@@ -1714,13 +1722,10 @@ void UpdateGameFlow(AppContext* app, float deltaTime) {
             }
             return;
         }
-        if (app->phaseTimer < info.introTime) return;
-        // Stages 1-2: the next wave comes once this one is down.
-        // Stage 3: waves keep setting off on a timer, so the march towards the cabin never stops.
-        if (!info.cabin && !app->enemies.empty()) return;
+        // Every stage: the next wave comes once this one is down.
+        if (app->phaseTimer < info.introTime || !app->enemies.empty()) return;
 
         if (app->enemiesSpawned >= info.totalEnemies) {
-            if (!app->enemies.empty()) return; // the last marchers are still coming
             // Stage cleared: run to the next one, or win after the last.
             app->bullets.clear();
             app->phase = app->stage + 1 < stageCount ? GamePhase::Transition : GamePhase::Victory;
@@ -1735,10 +1740,14 @@ void UpdateGameFlow(AppContext* app, float deltaTime) {
         app->waveTimer -= deltaTime;
         if (app->waveTimer <= 0.0f) {
             const int count = std::min(info.waveSize, info.totalEnemies - app->enemiesSpawned);
-            if (info.cabin) SpawnMarchingWave(app, count);
-            else for (int i = 0; i < count; ++i) SpawnEnemy(app);
+            if (info.cabin) {
+                const bool finalWave = app->enemiesSpawned + count >= info.totalEnemies;
+                SpawnMarchingWave(app, count, finalWave ? finalWaveEnemyHp : enemyMaxHp);
+            } else {
+                for (int i = 0; i < count; ++i) SpawnEnemy(app);
+            }
             app->enemiesSpawned += count;
-            app->waveTimer = info.cabin ? marchWaveInterval : waveDelay;
+            app->waveTimer = waveDelay;
         }
     } else if (app->phase == GamePhase::Transition && app->phaseTimer >= transitionTime) {
         SetupStage(app, app->stage + 1);
@@ -2540,10 +2549,10 @@ void DrawWorld(AppContext* app) {
             else SDL_SetRenderDrawColor(renderer, 235, 115, 85, SDL_ALPHA_OPAQUE);
             DrawCircle(renderer, enemy.position, enemyRadius);
         }
-        if (enemy.hp < enemyMaxHp) {
+        if (enemy.hp < enemy.maxHp) {
             const float barY = enemy.position.y - (texture ? enemyDrawHeight * 0.5f : enemyRadius) - 8.0f;
             DrawHealthBar(renderer, {enemy.position.x, barY}, 26.0f,
-                          static_cast<float>(enemy.hp) / enemyMaxHp, 235, 80, 70);
+                          static_cast<float>(enemy.hp) / static_cast<float>(enemy.maxHp), 235, 80, 70);
         }
     }
 
@@ -2677,8 +2686,12 @@ void DrawStageOverlay(AppContext* app) {
     const StageInfo& info = stageInfo[app->stage];
     char text[64];
     if (app->phase == GamePhase::Playing) {
-        SDL_snprintf(text, sizeof(text), "STAGE %d   ENEMIES LEFT %d", app->stage + 1, app->enemiesLeft);
-        SDL_SetRenderDrawColor(renderer, 240, 230, 200, 255);
+        const bool finalWave = std::any_of(app->enemies.begin(), app->enemies.end(),
+                                           [](const Enemy& enemy) { return enemy.maxHp > enemyMaxHp; });
+        SDL_snprintf(text, sizeof(text), finalWave ? "STAGE %d   FINAL WAVE   ENEMIES LEFT %d"
+                                                   : "STAGE %d   ENEMIES LEFT %d", app->stage + 1, app->enemiesLeft);
+        if (finalWave) SDL_SetRenderDrawColor(renderer, 255, 120, 90, 255);
+        else SDL_SetRenderDrawColor(renderer, 240, 230, 200, 255);
         DrawTextCentered(renderer, screenWidth * 0.5f, 12.0f, text);
 
         if (app->phaseTimer < fadeInTime) FillScreen(renderer, 0, 0, 0, 1.0f - app->phaseTimer / fadeInTime);
@@ -2958,8 +2971,13 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             if (status.activePowerUp == PowerUpType::uzi) {
                 // Uzi power-up sprays automatically while it is active.
             } else if (status.activePowerUp == PowerUpType::shotgun) {
-                if (IsInCharge()) FireShotgunBurst(app, app->player, app->aimDirection, MyOwnerId());
-                else SendFire(app);
+                if (app->shotgunCooldown <= 0.0f) { // still recovering from the last blast? then nothing
+                    if (IsInCharge()) FireShotgunBurst(app, app->player, app->aimDirection, MyOwnerId());
+                    else SendFire(app);
+                    app->shotgunCooldown = shotgunKickbackTime;
+                    app->player.x -= app->aimDirection.x * shotgunRecoil; // kicked back, away from the shot
+                    app->player.y -= app->aimDirection.y * shotgunRecoil;
+                }
             } else if (ConsumeAmmo(app, MyOwnerId())) {
                 if (IsInCharge()) FirePlayerWeapon(app, app->player, app->aimDirection, MyOwnerId());
                 else SendFire(app); // the host creates our bullet and it comes back in the next snapshot
@@ -2970,6 +2988,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         app->shootRequested = false;
     }
 
+    app->shotgunCooldown = std::max(0.0f, app->shotgunCooldown - deltaTime);
     if (app->players[MyOwnerId()].ammo > 0) {
         app->noAmmoTimer = 0.0f;
     } else {
