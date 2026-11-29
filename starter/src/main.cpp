@@ -160,7 +160,12 @@ struct Wall {
 };
 
 // ---- Game flow: title screen -> stage 1 -> run -> stage 2 -> run -> stage 3 -> victory
-enum class GamePhase : uint8_t { Title, Playing, Transition, Victory };
+enum class GamePhase : uint8_t { Title, Playing, Transition, Victory, GameOver };
+
+// Screens with buttons instead of gameplay.
+bool IsMenuPhase(GamePhase phase) {
+    return phase == GamePhase::Title || phase == GamePhase::Victory || phase == GamePhase::GameOver;
+}
 
 constexpr float waveDelay = 1.5f;         // breather between waves
 constexpr float transitionTime = 3.0f;    // players run off to the right and the screen fades...
@@ -169,6 +174,7 @@ constexpr float fadeInTime = 0.6f;        // new stage fades in
 
 struct StageInfo {
     const char* title;
+    const char* music;   // song for this stage (in starter/assets/)
     int totalEnemies;
     int waveSize;
     bool cabin;          // stage 3: the cabin takes up the right third of the map
@@ -178,13 +184,32 @@ struct StageInfo {
 };
 
 constexpr std::array<StageInfo, 3> stageInfo{{
-    {"STAGE 1 - THE FOREST", 12, 3, false, 2.0f, {110.0f, 290.0f}, {110.0f, 350.0f}},
-    {"STAGE 2 - DEEPER IN", 20, 5, false, 2.0f, {110.0f, 290.0f}, {110.0f, 350.0f}},
-    {"STAGE 3 - THE CABIN", 24, 6, true, 3.0f, {790.0f, 300.0f}, {790.0f, 345.0f}},
+    {"STAGE 1 - THE FOREST", "music.mp3", 12, 3, false, 2.0f, {110.0f, 290.0f}, {110.0f, 350.0f}},
+    {"STAGE 2 - DEEPER IN", "music.mp3", 20, 5, false, 2.0f, {110.0f, 290.0f}, {110.0f, 350.0f}},
+    {"STAGE 3 - THE CABIN", "final_stage.mp3", 24, 6, true, 3.0f, {790.0f, 300.0f}, {790.0f, 345.0f}},
 }};
 constexpr float entryX = -30.0f;            // players enter each stage from just off the left edge
 constexpr float entryRunSpeed = 340.0f;     // how fast they run in
 constexpr int stageCount = static_cast<int>(stageInfo.size());
+
+// ---- Music: which song plays on each screen. Stage songs are in the stageInfo table above.
+// All songs live in starter/assets/ (CMake copies every .mp3 there into the app).
+constexpr const char* titleMusic = "starting_page.mp3"; // landing screen, loops until START
+constexpr const char* stageClearMusic = "stage_clear.mp3"; // plays once when a stage is cleared
+constexpr const char* deathMusic = "death.mp3";         // plays once when both players are down
+constexpr float musicVolume = 0.6f;                     // 1.0 = full volume
+constexpr Sint64 musicFadeMs = 800;                     // crossfade when the song changes
+
+// ---- Sound effects: play over the top of the music
+enum class Sound : uint8_t { EnemyHit, PlayerHit, Shotgun, Uzi, Count };
+constexpr size_t soundCount = static_cast<size_t>(Sound::Count);
+constexpr std::array<const char*, soundCount> soundFiles{{
+    "uh.mp3",       // an enemy is shot
+    "ah.mp3",       // a player is hit
+    "shotgun.mp3",  // player 2's shotgun
+    "uzi.mp3",      // player 1's rifle
+}};
+constexpr Uint64 soundMinGapMs = 60; // the same sound at most this often, so rapid fire doesn't turn into noise
 
 // Title screen buttons (in 960x640 game coordinates)
 constexpr SDL_FRect startButton{360.0f, 470.0f, 240.0f, 64.0f};
@@ -228,8 +253,17 @@ struct AppContext {
 
     // Background music
     MIX_Mixer* mixer = nullptr;
-    MIX_Track* musicTrack = nullptr;
-    MIX_Audio* music = nullptr;
+    std::array<MIX_Track*, 2> musicTracks{};                     // two, so songs can crossfade
+    size_t activeMusicTrack = 0;
+    std::string currentMusic;                                    // file name of the song playing now
+    std::vector<std::pair<std::string, MIX_Audio*>> loadedMusic; // each song is loaded once
+    std::array<MIX_Audio*, soundCount> sounds{};
+    std::array<Uint64, soundCount> soundLastPlayed{};
+    // The host counts every sound it plays and sends the counts in each snapshot;
+    // the guest plays a sound whenever a count changes. So both phones hear the same thing.
+    std::array<uint8_t, soundCount> soundCounters{};
+    std::array<uint8_t, soundCount> soundCountersHeard{};
+    bool heardFirstSnapshot = false;
 
     // The other phone's player (received over USB)
     Vector2 remotePlayer{};
@@ -243,7 +277,7 @@ struct AppContext {
     GamePhase phase = GamePhase::Title;
     int stage = 0;                    // 0, 1, 2
     float phaseTimer = 0.0f;          // seconds since the current phase started
-    //int enemiesSpawned = 0;           // this stage
+    //int enemiesSpawned = 0;           // this stage weird
     int enemiesLeft = 0;              // for the HUD (guest gets it from the host)
     //float waveTimer = 0.0f;
     uint8_t hostSkin = 0;             // 0 = host uses "player" sprites, 1 = host uses "player2"
@@ -283,12 +317,17 @@ void FireBullet(AppContext* app, Vector2 shooter, Vector2 aim, uint8_t owner) {
     });
 }
 
+void PlaySound(AppContext* app, Sound sound);     // sound effects, defined with the music code
+void PlaySoundHere(AppContext* app, Sound sound);
+
 void FirePlayerWeapon(AppContext* app, Vector2 shooter, Vector2 aim, uint8_t owner) {
     const Vector2 direction = Normalized(aim);
     if (owner != ownerGuestPlayer) {
+        PlaySound(app, Sound::Uzi); // player 1: rifle
         FireBullet(app, shooter, direction, owner);
         return;
     }
+    PlaySound(app, Sound::Shotgun); // player 2: shotgun (one sound for all five pellets)
 
     // One ammo round represents the entire five-pellet shotgun trigger pull.
     constexpr float halfSpread = shotgunSpreadRadians * 0.5f;
@@ -358,7 +397,7 @@ enum MessageType : uint8_t {
 };
 
 // Bump this whenever any message layout changes, so mismatched builds are spotted on screen.
-constexpr uint8_t protocolVersion = 4;
+constexpr uint8_t protocolVersion = 6; // 6: game over phase + sound effects in the snapshot
 constexpr uint8_t messageMarker = 0xA5;
 constexpr size_t maxMessageLength = 32768;
 
@@ -488,6 +527,7 @@ void SendSnapshot(const AppContext* app) {
         w.Vec(app->bullets[i].direction);
         w.U8(app->bullets[i].owner);
     }
+    for (uint8_t count : app->soundCounters) w.U8(count);
     SendMessage(messageSnapshot, w);
 }
 
@@ -506,7 +546,8 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
                 app->remoteFacing = static_cast<Facing>(std::min<uint8_t>(r.U8(), 3));
                 app->remoteAnimationFrame = std::min<size_t>(r.U8(), 3);
             }
-            if (r.remaining >= 6) { // remote magazine state
+            // The host is in charge of everyone's ammo, so it ignores what the guest reports.
+            if (r.remaining >= 6 && !IsInCharge()) { // remote magazine state
                 PlayerStatus& remoteStatus = app->players[MyOwnerId() == ownerHostPlayer ? ownerGuestPlayer : ownerHostPlayer];
                 remoteStatus.ammo = std::min<int>(r.U8(), playerAmmoCapacity);
                 remoteStatus.ammoReloading = r.U8() != 0;
@@ -565,12 +606,22 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
             bullet.direction = r.Vec();
             bullet.owner = r.U8();
         }
-        if (r.ok && phase <= static_cast<uint8_t>(GamePhase::Victory) && stage < stageCount) {
+        std::array<uint8_t, soundCount> soundCounters{};
+        for (uint8_t& count : soundCounters) count = r.U8();
+        if (r.ok && phase <= static_cast<uint8_t>(GamePhase::GameOver) && stage < stageCount) {
+            // Play every sound the host played since the last snapshot.
+            for (size_t i = 0; i < soundCount; ++i) {
+                if (app->heardFirstSnapshot && soundCounters[i] != app->soundCountersHeard[i]) {
+                    PlaySoundHere(app, static_cast<Sound>(i));
+                }
+            }
+            app->soundCountersHeard = soundCounters;
+            app->heardFirstSnapshot = true;
             const GamePhase newPhase = static_cast<GamePhase>(phase);
             // Host started the game or moved to the next stage: set up that stage here too
             // (puts our player at the start, builds the cabin walls, clears old bullets).
             const bool gameStarted = newPhase == GamePhase::Playing
-                && (app->phase == GamePhase::Title || app->phase == GamePhase::Victory);
+                && IsMenuPhase(app->phase);
             if (gameStarted || stage != app->stage) {
                 SetupStage(app, stage);
             }
@@ -662,8 +713,11 @@ SDL_Texture* LoadWeaponTexture(SDL_Renderer* renderer, const char* fileName) {
     return texture;
 }
 
-// Start the background music, looping forever. If anything fails, the game just runs silently.
-void StartMusic(AppContext* app) {
+// ============================================================================
+// Music: one song per screen/stage, crossfading when it changes. If anything fails
+// (no audio device, missing file), the game just carries on without that song.
+// ============================================================================
+void StartAudio(AppContext* app) {
     if (!MIX_Init()) {
         SDL_Log("MIX_Init failed: %s", SDL_GetError());
         return;
@@ -673,19 +727,81 @@ void StartMusic(AppContext* app) {
         SDL_Log("MIX_CreateMixerDevice failed: %s", SDL_GetError());
         return;
     }
-    // predecode = false: stream the mp3 instead of unpacking the whole song into memory
-    app->music = MIX_LoadAudio(app->mixer, AssetPath("music.mp3").c_str(), false);
-    if (!app->music) {
-        SDL_Log("Could not load music.mp3: %s", SDL_GetError());
-        return;
+    for (MIX_Track*& track : app->musicTracks) {
+        track = MIX_CreateTrack(app->mixer);
+        if (track) MIX_SetTrackGain(track, musicVolume);
     }
-    app->musicTrack = MIX_CreateTrack(app->mixer);
-    MIX_SetTrackAudio(app->musicTrack, app->music);
-    MIX_SetTrackGain(app->musicTrack, 0.6f); // 1.0 = full volume
+    // Sound effects are short, so unpack them now (predecode = true): no delay when they play.
+    for (size_t i = 0; i < soundCount; ++i) {
+        app->sounds[i] = MIX_LoadAudio(app->mixer, AssetPath(soundFiles[i]).c_str(), true);
+        if (!app->sounds[i]) SDL_Log("Could not load %s: %s", soundFiles[i], SDL_GetError());
+    }
+}
 
+// Play a sound effect on this phone only.
+void PlaySoundHere(AppContext* app, Sound sound) {
+    const size_t i = static_cast<size_t>(sound);
+    if (!app->mixer || !app->sounds[i]) return;
+    const Uint64 now = SDL_GetTicks();
+    if (app->soundLastPlayed[i] != 0 && now - app->soundLastPlayed[i] < soundMinGapMs) return;
+    app->soundLastPlayed[i] = now;
+    MIX_PlayAudio(app->mixer, app->sounds[i]); // fire and forget, mixes over the music
+}
+
+// Something happened in the game (host only): play it here, and count it so the guest plays it too.
+void PlaySound(AppContext* app, Sound sound) {
+    PlaySoundHere(app, sound);
+    app->soundCounters[static_cast<size_t>(sound)]++;
+}
+
+MIX_Audio* GetMusic(AppContext* app, const std::string& file) {
+    for (const auto& [name, audio] : app->loadedMusic) {
+        if (name == file) return audio;
+    }
+    // predecode = false: stream the mp3 instead of unpacking the whole song into memory
+    MIX_Audio* audio = MIX_LoadAudio(app->mixer, AssetPath(file.c_str()).c_str(), false);
+    if (!audio) SDL_Log("Could not load %s: %s", file.c_str(), SDL_GetError());
+    app->loadedMusic.push_back({file, audio}); // remember failures too, so we don't retry every frame
+    return audio;
+}
+
+struct MusicChoice {
+    const char* file;
+    bool loop;
+};
+
+MusicChoice MusicFor(const AppContext* app) {
+    switch (app->phase) {
+    case GamePhase::Title: return {titleMusic, true};
+    case GamePhase::Playing: return {stageInfo[app->stage].music, true};
+    case GamePhase::Transition: return {stageClearMusic, false}; // run to the next stage
+    case GamePhase::Victory: return {stageClearMusic, false};    // last stage cleared
+    case GamePhase::GameOver: return {deathMusic, false};
+    }
+    return {titleMusic, true};
+}
+
+// Called every frame: if the screen/stage now wants a different song, crossfade to it.
+// The guest follows the host's phase and stage, so both phones switch songs together.
+void UpdateMusic(AppContext* app) {
+    if (!app->mixer || !app->musicTracks[0] || !app->musicTracks[1]) return;
+    const MusicChoice choice = MusicFor(app);
+    const std::string wanted = choice.file;
+    if (wanted == app->currentMusic) return;
+    app->currentMusic = wanted;
+
+    MIX_Track* oldTrack = app->musicTracks[app->activeMusicTrack];
+    MIX_StopTrack(oldTrack, MIX_TrackMSToFrames(oldTrack, musicFadeMs)); // fade the old song out
+
+    MIX_Audio* audio = GetMusic(app, wanted);
+    if (!audio) return;
+    app->activeMusicTrack = 1 - app->activeMusicTrack;
+    MIX_Track* track = app->musicTracks[app->activeMusicTrack];
+    MIX_SetTrackAudio(track, audio);
     SDL_PropertiesID options = SDL_CreateProperties();
-    SDL_SetNumberProperty(options, MIX_PROP_PLAY_LOOPS_NUMBER, -1); // -1 = loop forever
-    MIX_PlayTrack(app->musicTrack, options);
+    SDL_SetNumberProperty(options, MIX_PROP_PLAY_LOOPS_NUMBER, choice.loop ? -1 : 0); // -1 = loop forever
+    if (choice.loop) SDL_SetNumberProperty(options, MIX_PROP_PLAY_FADE_IN_MILLISECONDS_NUMBER, musicFadeMs);
+    MIX_PlayTrack(track, options);
     SDL_DestroyProperties(options);
 }
 
@@ -1088,6 +1204,7 @@ void DamagePlayer(AppContext* app, size_t index) {
     if (!status.IsAlive() || status.invulnerable > 0.0f) return;
     status.hp -= 1;
     status.invulnerable = playerInvulnerableTime;
+    PlaySound(app, Sound::PlayerHit);
     if (status.hp <= 0) {
         status.hp = 0;
         status.respawn = playerRespawnTime;
@@ -1166,6 +1283,17 @@ void UpdateGameFlow(AppContext* app, float deltaTime) {
     if (app->phase == GamePhase::Playing) {
         const StageInfo& info = stageInfo[app->stage];
         app->enemiesLeft = info.totalEnemies - app->enemiesSpawned + static_cast<int>(app->enemies.size());
+
+        // Everyone playing is down at the same time: game over.
+        // (One player down just waits to respawn; with no second phone, player 2 isn't playing.)
+        const bool hostDown = !app->players[ownerHostPlayer].IsAlive();
+        const bool guestDown = !HasRemotePlayer(app) || !app->players[ownerGuestPlayer].IsAlive();
+        if (hostDown && guestDown) {
+            app->bullets.clear();
+            app->phase = GamePhase::GameOver;
+            app->phaseTimer = 0.0f;
+            return;
+        }
         if (app->phaseTimer < info.introTime || !app->enemies.empty()) return;
 
         if (app->enemiesSpawned >= info.totalEnemies) {
@@ -1197,7 +1325,7 @@ void HandleMenuTap(AppContext* app, float x, float y) {
     if (!IsInCharge()) return; // the guest waits for the host
     if (InsideRect(x, y, startButton)) {
         if (app->phase == GamePhase::Title) StartGame(app);
-        else if (app->phase == GamePhase::Victory) { app->phase = GamePhase::Title; app->phaseTimer = 0.0f; }
+        else { app->phase = GamePhase::Title; app->phaseTimer = 0.0f; } // victory / game over -> title
     } else if (app->phase == GamePhase::Title && usb::isConnected() && InsideRect(x, y, swapSkinsButton)) {
         app->hostSkin ^= 1;
     }
@@ -1270,7 +1398,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
     }
     SDL_free(gamepads);
 
-    StartMusic(app);
+    StartAudio(app); // the title song starts on the first frame (UpdateMusic)
 
     app->previousFrameTime = SDL_GetTicks();
     SDL_ShowWindow(app->window);
@@ -1286,7 +1414,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
     SDL_ConvertEventToRenderCoordinates(app->renderer, event);
 
     // Title and victory screens: taps/clicks press the menu buttons.
-    if (app->phase == GamePhase::Title || app->phase == GamePhase::Victory) {
+    if (IsMenuPhase(app->phase)) {
         if (event->type == SDL_EVENT_FINGER_DOWN) HandleMenuTap(app, event->tfinger.x, event->tfinger.y);
         if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN) HandleMenuTap(app, event->button.x, event->button.y);
         if (event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat
@@ -1551,6 +1679,7 @@ void UpdateWorld(AppContext* app, float deltaTime) {
                 if (enemy.hp > 0 && Distance(bullet.position, enemy.position) < enemyRadius + 5.0f) {
                     enemy.hp -= 1;
                     enemy.hitFlash = hitFlashTime;
+                    PlaySound(app, Sound::EnemyHit);
                     bulletGone[b] = true;
                     break;
                 }
@@ -1892,6 +2021,19 @@ void DrawMenu(AppContext* app) {
         else DrawBigText(renderer, screenWidth * 0.5f, startButton.y + 24.0f, "Waiting for the host...", 2.0f);
         return;
     }
+    if (app->phase == GamePhase::GameOver) {
+        SDL_SetRenderDrawColor(renderer, 120, 0, 0, 255); // shadow
+        DrawBigText(renderer, screenWidth * 0.5f + 4.0f, 154.0f, "THE RIDGE HAS FALLEN", 5.0f);
+        SDL_SetRenderDrawColor(renderer, 235, 70, 60, 255);
+        DrawBigText(renderer, screenWidth * 0.5f, 150.0f, "THE RIDGE HAS FALLEN", 5.0f);
+        char text[64];
+        SDL_snprintf(text, sizeof(text), "Both players went down on stage %d", app->stage + 1);
+        SDL_SetRenderDrawColor(renderer, 230, 230, 230, 255);
+        DrawBigText(renderer, screenWidth * 0.5f, 240.0f, text, 2.0f);
+        if (inCharge) DrawButton(renderer, startButton, "BACK TO TITLE", true);
+        else DrawBigText(renderer, screenWidth * 0.5f, startButton.y + 24.0f, "Waiting for the host...", 2.0f);
+        return;
+    }
 
     // Title
     SDL_SetRenderDrawColor(renderer, 200, 40, 40, 255); // shadow
@@ -2050,6 +2192,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         }
     }
 
+    UpdateMusic(app);
     UpdateEffects(app, deltaTime);
     // Animate enemies on both phones; guests use the current direction from the host snapshot.
     for (Enemy& enemy : app->enemies) {
@@ -2065,7 +2208,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         }
     }
 
-    if (app->phase == GamePhase::Title || app->phase == GamePhase::Victory) {
+    if (IsMenuPhase(app->phase)) {
         DrawMenu(app);
     } else {
         DrawWorld(app);
@@ -2127,8 +2270,11 @@ void SDL_AppQuit(void* appstate, SDL_AppResult) {
         if (app->mixer) {
             MIX_DestroyMixer(app->mixer); // also stops and frees its tracks
         }
-        if (app->music) {
-            MIX_DestroyAudio(app->music);
+        for (auto& [name, audio] : app->loadedMusic) {
+            if (audio) MIX_DestroyAudio(audio);
+        }
+        for (MIX_Audio* sound : app->sounds) {
+            if (sound) MIX_DestroyAudio(sound);
         }
         MIX_Quit();
         FreeSceneArt(app->sceneArt);

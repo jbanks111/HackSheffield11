@@ -161,18 +161,43 @@ else()
     copy_helper("the_entertainer.ogg")
     copy_helper("gs_tiger.svg")
 
-    # Our game's background music: starter/assets/music.mp3 -> into the Android app
+    # Our game's files -> into the Android app (Android Studio packs MOBILE_ASSETS_DIR into the APK).
+    #   starter/assets/*.mp3      all songs and sound effects
+    #   starter/assets/weapons/   rifle + shotgun sprites
+    #   player_tiles/             player and enemy sprites (repo root)
+    #   scenes/                   maps, one folder per scene (repo root)
+    # Adding a new mp3? Do File -> Sync Project with Gradle Files so CMake sees it.
     if (ANDROID)
-        add_custom_command(POST_BUILD
-            TARGET "${EXECUTABLE_NAME}"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_LIST_DIR}/starter/assets/music.mp3" "${MOBILE_ASSETS_DIR}/music.mp3"
-            # Player sprites: player_tiles/ (repo root) -> into the Android app
-            COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_LIST_DIR}/player_tiles" "${MOBILE_ASSETS_DIR}/player_tiles"
-            # Maps: scenes/ (repo root, one folder per scene) -> into the Android app
-            COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_LIST_DIR}/scenes" "${MOBILE_ASSETS_DIR}/scenes"
-            # Player weapon sprites
-            COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_LIST_DIR}/starter/assets/weapons" "${MOBILE_ASSETS_DIR}/weapons"
-        )
+        file(GLOB GAME_AUDIO "${CMAKE_CURRENT_LIST_DIR}/starter/assets/*.mp3")
+        if (NOT GAME_AUDIO)
+            message(WARNING "No .mp3 files found in starter/assets/ - the game will have no sound")
+        endif()
+
+        # Copy once now (configure time), so the files are there even before the first build finishes...
+        if (GAME_AUDIO)
+            file(COPY ${GAME_AUDIO} DESTINATION "${MOBILE_ASSETS_DIR}")
+        endif()
+        foreach(folder player_tiles scenes starter/assets/weapons)
+            if (EXISTS "${CMAKE_CURRENT_LIST_DIR}/${folder}")
+                file(COPY "${CMAKE_CURRENT_LIST_DIR}/${folder}" DESTINATION "${MOBILE_ASSETS_DIR}")
+            else()
+                message(WARNING "${folder} is missing - has it been pushed? (game will use fallbacks)")
+            endif()
+        endforeach()
+
+        # ...and again after every build, so changed files are picked up.
+        set(COPY_COMMANDS "")
+        if (GAME_AUDIO)
+            list(APPEND COPY_COMMANDS COMMAND ${CMAKE_COMMAND} -E copy_if_different ${GAME_AUDIO} "${MOBILE_ASSETS_DIR}/")
+        endif()
+        foreach(folder player_tiles scenes starter/assets/weapons)
+            if (EXISTS "${CMAKE_CURRENT_LIST_DIR}/${folder}")
+                get_filename_component(folderName "${folder}" NAME)
+                list(APPEND COPY_COMMANDS COMMAND ${CMAKE_COMMAND} -E copy_directory
+                     "${CMAKE_CURRENT_LIST_DIR}/${folder}" "${MOBILE_ASSETS_DIR}/${folderName}")
+            endif()
+        endforeach()
+        add_custom_command(POST_BUILD TARGET "${EXECUTABLE_NAME}" ${COPY_COMMANDS})
     endif()
 endif()
 

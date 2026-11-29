@@ -49,21 +49,20 @@ set(STARTER_TARGET my_sdl_game)
 add_executable(${STARTER_TARGET} src/main.cpp src/usb_link.cpp)
 target_link_libraries(${STARTER_TARGET} PRIVATE SDL3_image::SDL3_image SDL3_mixer::SDL3_mixer SDL3::SDL3)
 
-# Copy the background music next to the game executable (desktop)
-add_custom_command(TARGET ${STARTER_TARGET} POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/music.mp3"
-        "$<TARGET_FILE_DIR:${STARTER_TARGET}>/music.mp3"
-    # Player sprites (player_tiles/ in the repo root) next to the executable too
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/../player_tiles"
-        "$<TARGET_FILE_DIR:${STARTER_TARGET}>/player_tiles"
-    # Maps (scenes/ in the repo root, one folder per scene)
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/../scenes"
-        "$<TARGET_FILE_DIR:${STARTER_TARGET}>/scenes"
-    # Player weapons beside the executable
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/weapons"
-        "$<TARGET_FILE_DIR:${STARTER_TARGET}>/weapons"
-)
+# Copy the game's files next to the executable (desktop):
+# every mp3 in starter/assets/, the weapon sprites, player_tiles/ and scenes/ (repo root).
+file(GLOB GAME_AUDIO "${CMAKE_CURRENT_SOURCE_DIR}/assets/*.mp3")
+set(COPY_COMMANDS "")
+if (GAME_AUDIO)
+    list(APPEND COPY_COMMANDS COMMAND ${CMAKE_COMMAND} -E copy_if_different ${GAME_AUDIO} "$<TARGET_FILE_DIR:${STARTER_TARGET}>/")
+endif()
+foreach(folder ../player_tiles ../scenes assets/weapons)
+    if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${folder}")
+        get_filename_component(folderName "${folder}" NAME)
+        list(APPEND COPY_COMMANDS COMMAND ${CMAKE_COMMAND} -E copy_directory
+             "${CMAKE_CURRENT_SOURCE_DIR}/${folder}" "$<TARGET_FILE_DIR:${STARTER_TARGET}>/${folderName}")
+    else()
+        message(WARNING "${folder} is missing - the game will use fallbacks")
+    endif()
+endforeach()
+add_custom_command(TARGET ${STARTER_TARGET} POST_BUILD ${COPY_COMMANDS})
