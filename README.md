@@ -3,7 +3,7 @@
 **A two-player, pixel-art, top-down shooter for Android, built in C++ at HackSheffield11.**
 **It's fully off the grid: no Wi-Fi, no Bluetooth and no internet. Two phones play together over one USB-C cable.**
 
-### [⬇ Download RubyRidge.apk](PASTE-YOUR-WORKING-DOWNLOAD-LINK-HERE)
+### [⬇ Download RubyRidge.apk](https://github.com/jbanks111/HackSheffield11/releases/latest/download/RubyRidge.apk)
 
 Android only, 64-bit (most phones from the last few years).
 
