@@ -18,7 +18,7 @@ menu?.querySelectorAll('a').forEach((link) => {
 });
 
 const terminal = document.querySelector('#terminal-text');
-const messages = ['connection established', 'scanning for an exit...', 'simulation integrity compromised'];
+const messages = ['incident dates: aug 21—31, 1992', 'location: boundary county, idaho', 'history is more than a headline'];
 let messageIndex = 0;
 if (terminal && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
   window.setInterval(() => {
