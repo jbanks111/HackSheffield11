@@ -231,6 +231,7 @@ constexpr int stageCount = static_cast<int>(stageInfo.size());
 constexpr SDL_FRect startButton{120.0f, 430.0f, 240.0f, 64.0f};
 constexpr SDL_FRect victoryButton{360.0f, 470.0f, 240.0f, 64.0f};
 constexpr SDL_FRect swapSkinsButton{140.0f, 355.0f, 200.0f, 44.0f};
+constexpr SDL_FRect powerUpButton{screenWidth - 210.0f, screenHeight - 275.0f, 195.0f, 58.0f};
 
 SDL_FRect StartButtonForPhase(GamePhase phase) {
     return phase == GamePhase::Victory ? victoryButton : startButton;
@@ -691,12 +692,13 @@ void HandleMessage(AppContext* app, uint8_t type, MessageReader& r) {
         const Vector2 position = r.Vec();
         const Vector2 aim = r.Vec();
         PlayerStatus& guest = app->players[ownerGuestPlayer];
-        if (r.ok && guest.activePowerUp == PowerUpType::shotgun) {
-            FireShotgunBurst(app, position, aim, ownerGuestPlayer);
-        } else if (r.ok && guest.activePowerUp != PowerUpType::uzi
-                   && ConsumeAmmo(app, ownerGuestPlayer)) {
-        if (r.ok && app->phase == GamePhase::Playing && ConsumeAmmo(app, ownerGuestPlayer)) {
-            FirePlayerWeapon(app, position, aim, ownerGuestPlayer);
+        if (r.ok && app->phase == GamePhase::Playing) {
+            if (guest.activePowerUp == PowerUpType::shotgun) {
+                FireShotgunBurst(app, position, aim, ownerGuestPlayer);
+            } else if (guest.activePowerUp != PowerUpType::uzi
+                       && ConsumeAmmo(app, ownerGuestPlayer)) {
+                FirePlayerWeapon(app, position, aim, ownerGuestPlayer);
+            }
         }
     } else if (type == messageSnapshot && !IsInCharge()) {
         // The host's view of the world replaces ours.
@@ -2421,6 +2423,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     const bool keyboardShoot = keys[SDL_SCANCODE_SPACE];
     const bool gamepadShoot = app->gamepad && SDL_GetGamepadButton(app->gamepad, SDL_GAMEPAD_BUTTON_SOUTH);
     const bool aimStickFiring = (app->draggingAimStick || app->hasAimFinger)
+        && !app->aimTapCandidate
         && Length(app->aimStickInput) > 0.12f;
     const bool shouldShoot = app->shootHeld || keyboardShoot || gamepadShoot || aimStickFiring;
     if (shouldShoot) {
