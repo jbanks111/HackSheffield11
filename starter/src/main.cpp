@@ -80,7 +80,7 @@ constexpr float ammoReloadDelay = 2.0f;
 constexpr float ammoRegenInterval = 0.25f;
 constexpr float playerHitRadius = 14.0f;
 constexpr float playerInvulnerableTime = 1.0f; // after being hit
-constexpr float playerRespawnTime = 4.0f;      // when knocked out
+constexpr float playerRespawnTime = 15.0f;     // when knocked out
 constexpr float enemyBulletSpeed = 240.0f;
 constexpr float enemyShootRange = 520.0f;
 constexpr float enemyShootMinDelay = 1.6f;
@@ -309,6 +309,7 @@ struct AppContext {
     Uint64 previousFrameTime = 0;
     float enemySpawnTimer = 0.0f;
     float fireTimer = 0.0f;
+    float noAmmoTimer = 0.0f;
     SDL_FingerID stickFinger = 0;
     SDL_FingerID aimFinger = 0;
     bool draggingStick = false;
@@ -1679,6 +1680,7 @@ void SetupStage(AppContext* app, int stage) {
     app->aimDirection = {1.0f, 0.0f};
     app->phase = GamePhase::Playing;
     app->phaseTimer = 0.0f;
+    app->noAmmoTimer = 0.0f;
 }
 
 void StartGame(AppContext* app) {
@@ -1781,7 +1783,7 @@ void HandleMenuTap(AppContext* app, float x, float y) {
     if (InsideRect(x, y, StartButtonForPhase(app->phase))) {
         if (app->phase == GamePhase::Title) StartGame(app);
         else { app->phase = GamePhase::Title; app->phaseTimer = 0.0f; } // victory / game over -> title
-    } else if (app->phase == GamePhase::Title && usb::isConnected() && InsideRect(x, y, swapSkinsButton)) {
+    } else if (app->phase == GamePhase::Title && InsideRect(x, y, swapSkinsButton)) {
         app->hostSkin ^= 1;
         ResetAmmoForSelectedSkins(app);
     }
@@ -2297,6 +2299,13 @@ void DrawTextCentered(SDL_Renderer* renderer, float centerX, float y, const char
     SDL_RenderDebugText(renderer, centerX - width * 0.5f, y, text);
 }
 
+// Big pixel text: the debug font scaled up.
+void DrawBigText(SDL_Renderer* renderer, float centerX, float y, const char* text, float scale) {
+    SDL_SetRenderScale(renderer, scale, scale);
+    DrawTextCentered(renderer, centerX / scale, y / scale, text);
+    SDL_SetRenderScale(renderer, 1.0f, 1.0f);
+}
+
 // Flashing while invulnerable after a hit.
 bool BlinkVisible(const PlayerStatus& status) {
     return status.invulnerable <= 0.0f || (SDL_GetTicks() / 90) % 2 == 0;
@@ -2621,14 +2630,14 @@ void DrawWorld(AppContext* app) {
         SDL_snprintf(text, sizeof(text), "KNOCKED OUT - back in %d", static_cast<int>(std::ceil(me.respawn)));
         SDL_SetRenderDrawColor(renderer, 255, 230, 230, 255);
         DrawTextCentered(renderer, screenWidth * 0.5f, screenHeight * 0.5f - 60.0f, text);
+    } else if (app->noAmmoTimer > 0.0f && me.ammo <= 0) {
+        const float msgX = std::clamp(app->player.x, 56.0f, screenWidth - 56.0f);
+        const float msgY = std::max(18.0f, app->player.y - playerDrawHeight * 0.5f - 22.0f);
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 200);
+        DrawBigText(renderer, msgX + 1.5f, msgY + 1.5f, "no ammo", 1.5f);
+        SDL_SetRenderDrawColor(renderer, 255, 110, 90, 255);
+        DrawBigText(renderer, msgX, msgY, "no ammo", 1.5f);
     }
-}
-
-// Big pixel text: the debug font scaled up.
-void DrawBigText(SDL_Renderer* renderer, float centerX, float y, const char* text, float scale) {
-    SDL_SetRenderScale(renderer, scale, scale);
-    DrawTextCentered(renderer, centerX / scale, y / scale, text);
-    SDL_SetRenderScale(renderer, 1.0f, 1.0f);
 }
 
 void FillScreen(SDL_Renderer* renderer, Uint8 r, Uint8 g, Uint8 b, float alpha) {
@@ -2839,8 +2848,9 @@ void DrawMenu(AppContext* app) {
         }
     } else {
         drawPreview(ownerHostPlayer, "YOU");
+        DrawButton(renderer, swapSkinsButton, "SWAP SKINS", true); // solo: pick your skin too
         SDL_SetRenderDrawColor(renderer, 200, 200, 200, 255);
-        DrawBigText(renderer, 240.0f, swapSkinsButton.y + 14.0f,
+        DrawBigText(renderer, 240.0f, startButton.y + startButton.h + 16.0f,
                     "Plug in a second phone for 2 players", 1.25f);
     }
 
@@ -2953,9 +2963,17 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             } else if (ConsumeAmmo(app, MyOwnerId())) {
                 if (IsInCharge()) FirePlayerWeapon(app, app->player, app->aimDirection, MyOwnerId());
                 else SendFire(app); // the host creates our bullet and it comes back in the next snapshot
+            } else {
+                app->noAmmoTimer = 0.8f;
             }
         }
         app->shootRequested = false;
+    }
+
+    if (app->players[MyOwnerId()].ammo > 0) {
+        app->noAmmoTimer = 0.0f;
+    } else {
+        app->noAmmoTimer = std::max(0.0f, app->noAmmoTimer - deltaTime);
     }
 
     // Tell the other phone where we are.
